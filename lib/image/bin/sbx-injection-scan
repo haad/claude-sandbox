@@ -6,7 +6,8 @@
 #         merge_base..head, added lines of the merge-base diff.
 #   base: agent config files (CLAUDE.md, AGENTS.md, .cursor/, .claude/) with every rule;
 #         every other tracked text file with bidi-control and invisible-unicode only.
-# At most one hit per rule per unit (title, body, comment, commit, file). Exit 1 when
+# One hit per rule per unit (title, body, comment, commit, file), at its first match; further
+# matches are appended to the excerpt as " (+K more)" or " (+K more at lines a,b,...)". Exit 1 when
 # some input could not be scanned; the hits printed so far are still valid.
 set -euo pipefail
 lib="$(cd "$(dirname "$0")/../lib" && pwd)"
@@ -34,23 +35,49 @@ while (my $l = <$rf>) {
 }
 my @unicode = grep { $_->{id} eq "bidi-control" || $_->{id} eq "invisible-unicode" } @rules;
 my $json = JSON::PP->new->canonical;
-my %seen;
+my (%hit, @order);
 binmode STDIN, ":raw";
 sub dec { my $s = decode("UTF-8", $_[0]); return $s }
 sub clean { my $s = shift; $s =~ s/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/?/g; return $s }
-# scan(unit, where-prefix, text, rules, numbered): first match per rule per unit
+# scan(unit, label, text, rules, kind, line): kind "text" (where = label), "file" (line from the
+# match position), "line" (the given line). One hit per unit and rule, at the first match; later
+# matches are counted (text) or their lines collected (file, line) for the excerpt suffix.
 sub scan {
-  my ($unit, $where, $text, $set, $numbered) = @_;
+  my ($unit, $label, $text, $set, $kind, $given) = @_;
   for my $r (@$set) {
-    next if $seen{"$unit\0$r->{id}"};
-    next unless $text =~ $r->{re};
-    my $at = $-[0];
-    my $w = $where;
-    $w .= ":" . (1 + (substr($text, 0, $at) =~ tr/\n//)) if $numbered;
-    my $from = $at > 40 ? $at - 40 : 0;
-    $seen{"$unit\0$r->{id}"} = 1;
-    print $json->encode({ where => clean($w), rule => $r->{id}, severity => $r->{sev},
-                          confidence => $r->{conf}, excerpt => clean(substr($text, $from, 120)) }), "\n";
+    my $re = $r->{re};
+    my ($nl_at, $nls) = (0, 0);
+    while ($text =~ /$re/g) {
+      my $at = $-[0];
+      my $ln;
+      if ($kind eq "file") { $nls += (substr($text, $nl_at, $at - $nl_at) =~ tr/\n//); $nl_at = $at; $ln = 1 + $nls }
+      elsif ($kind eq "line") { $ln = $given }
+      my $k = "$unit\0$r->{id}";
+      my $h = $hit{$k};
+      if (!$h) {
+        my $from = $at > 40 ? $at - 40 : 0;
+        $hit{$k} = { kind => $kind, last => $ln, more => 0, lines => [],
+                     out => { where => clean(defined $ln ? "$label:$ln" : $label), rule => $r->{id},
+                              severity => $r->{sev}, confidence => $r->{conf},
+                              excerpt => clean(substr($text, $from, 120)) } };
+        push @order, $k;
+      } elsif (!defined $ln) { $h->{more}++ }
+      elsif ($ln != $h->{last}) {
+        $h->{more}++; $h->{last} = $ln;
+        push @{$h->{lines}}, $ln if @{$h->{lines}} < 10;
+      }
+    }
+  }
+}
+END {
+  for my $k (@order) {
+    my $h = $hit{$k}; my $o = $h->{out};
+    if ($h->{more} && $h->{kind} eq "text") { $o->{excerpt} .= " (+$h->{more} more)" }
+    elsif ($h->{more}) {
+      $o->{excerpt} .= " (+$h->{more} more at lines " . join(",", @{$h->{lines}})
+                     . ($h->{more} > 10 ? ",\x{2026}" : "") . ")";
+    }
+    print $json->encode($o), "\n";
   }
 }
 if ($mode eq "text") {
@@ -59,7 +86,7 @@ if ($mode eq "text") {
     my $text = <STDIN>; $text = "" unless defined $text;
     chomp $label; chomp $text;
     $label = dec($label);
-    scan($label, $label, dec($text), \@rules, 0);
+    scan($label, $label, dec($text), \@rules, "text");
   }
 } elsif ($mode eq "diff") {
   my ($file, $ln, $old, $new) = (undef, 0, 0, 0);
@@ -77,7 +104,7 @@ if ($mode eq "text") {
     }
     my $c = substr($raw, 0, 1);
     if ($c eq "+") {
-      scan($file, "$file:$ln", dec(substr($raw, 1)), \@rules, 0) if defined $file && $raw !~ /\0/;
+      scan($file, $file, dec(substr($raw, 1)), \@rules, "line", $ln) if defined $file;
       $ln++; $new--;
     } elsif ($c eq "-") { $old--; }
     elsif ($c eq "\\") { }
@@ -94,10 +121,13 @@ if ($mode eq "text") {
       die "short read on $oid\n" unless $r; $got += $r;
     }
     read(STDIN, my $nl, 1);
-    next if $type ne "blob" || index(substr($buf, 0, 8000), "\0") >= 0;
-    my $text = dec($buf); $text =~ s/^\x{FEFF}//;
+    next if $type ne "blob";
     $path = dec($path);
-    scan($path, $path, $text, ($path =~ $agent ? \@rules : \@unicode), 1);
+    my $is_agent = $path =~ $agent;
+    # binary (NUL in the first 8000 bytes) skips the unicode sweep, never an agent config file
+    next if !$is_agent && index(substr($buf, 0, 8000), "\0") >= 0;
+    my $text = dec($buf); $text =~ s/^\x{FEFF}//;
+    scan($path, $path, $text, ($is_agent ? \@rules : \@unicode), "file");
   }
 } else { die "unknown mode $mode\n" }
 '

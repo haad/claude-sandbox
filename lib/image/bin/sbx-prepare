@@ -93,8 +93,11 @@ run_osv() { # id sha base-hits-file|"" -> $tmp/osv-<id>.json (hits)
   while IFS= read -r -d '' ent; do
     p=${ent#*$'\t'}; obj=${ent%%$'\t'*}; obj=${obj##* }
     case "/$p/" in */../*|*/./*) continue;; esac
-    mkdir -p "$d/$(dirname "$p")"
-    g cat-file blob "$obj" > "$d/$p"
+    # a path that cannot be created here (name too long, file/dir clash) costs that lockfile, not the run
+    if [[ $p == */* ]] && ! mkdir -p -- "$d/${p%/*}" 2>/dev/null; then
+      lim+=("osv-scanner $id: lockfile skipped (unwritable path)"); continue
+    fi
+    { g cat-file blob "$obj" > "$d/$p"; } 2>/dev/null || { lim+=("osv-scanner $id: lockfile skipped (unwritable path)"); continue; }
   done < <(g ls-tree -r -z "$sha" | grep -zE "^100[0-7]{3} blob [0-9a-f]+"$'\t'"(.*/)?$LOCK" || true)
   osv-scanner scan source --offline --offline-vulnerabilities -r --format json \
     --output-file "$scans/osv-$id.json" "$d" > "$tmp/osv-$id.log" 2>&1 || rc=$?
