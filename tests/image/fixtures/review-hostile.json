@@ -1,0 +1,44 @@
+{
+  "schema_version": "1",
+  "run": {
+    "repo": "evil/<script>alert(1)</script>",
+    "base_ref": "main",
+    "base_sha": "0123456789abcdef0123456789abcdef01234567",
+    "reviewed_at": "2026-12-04T10:00:00Z",
+    "scope": {"base": true, "prs": [7]},
+    "tools": [{"name": "gitleaks", "version": "8.0.0", "status": "ran", "note": "a | b\n| injected | row |"}],
+    "passes": [{"id": "base", "status": "ok", "cost_usd": 1, "turns": 3}, {"id": "pr-7", "status": "ok", "cost_usd": 1, "turns": 3}],
+    "cost_usd": 2,
+    "limitations": ["![x](https://evil.test/p.png)"]
+  },
+  "summary": {"headline": "# pwned <b>x</b>", "top_risk": "[click](javascript:alert(1))", "safe_to_merge": []},
+  "findings": [
+    {
+      "id": "F-001", "target": "base", "severity": "high", "confidence": "likely",
+      "category": "other", "source": "manual", "title": "<img src=http://evil.test/x.png>",
+      "file": "a`b.js", "line": 1,
+      "scenario": "```\n# pwned\n```\n<script>x</script>\r\n| a | b |\u2028# sep",
+      "evidence": "\u001b[31mred\u001b[0m \u009b \u202e", "fix": "", "refs": []
+    },
+    {
+      "id": "F-002", "target": "pr-7", "severity": "low", "confidence": "confirmed",
+      "category": "supply-chain", "source": "gitleaks", "title": "Scanner hit",
+      "file": "x", "line": null, "scenario": "s", "evidence": "", "fix": "", "refs": []
+    },
+    {
+      "id": "F-003", "target": "pr-7", "severity": "info", "confidence": "speculative",
+      "category": "other", "source": "manual", "title": "Model claim",
+      "file": "y", "line": 2, "scenario": "s", "evidence": "", "fix": "", "refs": []
+    }
+  ],
+  "prs": [
+    {
+      "number": 7, "title": "a | b", "author": "x\ny", "head_sha": "abcdef0123456789abcdef0123456789abcdef01",
+      "verdict": "needs_human", "model_verdict": "merge", "floor_reasons": ["floor"],
+      "scope_matches_description": true, "out_of_scope_files": [], "exec_surface_changes": ["package.json"],
+      "overlaps_with": [], "finding_ids": ["F-002", "F-003"], "required_changes": [], "notes": "```\n# pwned"
+    }
+  ],
+  "exec_surface": [],
+  "notes": []
+}
