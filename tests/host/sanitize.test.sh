@@ -12,6 +12,14 @@ printf 'ok\033[31mred\n\xc2\x9bX\x9bY\xe2\x80\xaeZ\ttab\n' | sbx_sanitize > "$tm
 printf 'ok[31mred\nXYZ\ttab\n' > "$tmp/want"
 cmp -s "$tmp/got" "$tmp/want" || { fail "sbx_sanitize bytes"; od -c "$tmp/got" >&2; }
 
+# 1b. over-range sequences that iconv -c on macOS passes: no 0x9b, no stderr noise
+for in in 'a\xf4\x90\x80\x9b31mb\n' 'a\xf8\x88\x80\x80\x9b31mb\n'; do
+  printf "$in" | sbx_sanitize > "$tmp/got" 2> "$tmp/err" || fail "sbx_sanitize exited non-zero on $in"
+  printf 'a31mb\n' > "$tmp/want"
+  cmp -s "$tmp/got" "$tmp/want" || { fail "over-range bytes for $in"; od -c "$tmp/got" >&2; }
+  [ ! -s "$tmp/err" ] || { fail "stderr noise for $in"; cat "$tmp/err" >&2; }
+done
+
 # 2. invalid UTF-8 does not make the filter fail under pipefail
 printf 'a\xffb\xc3\n' | sbx_sanitize > "$tmp/got" || fail "sbx_sanitize exited non-zero on invalid UTF-8"
 printf 'ab\n' > "$tmp/want"

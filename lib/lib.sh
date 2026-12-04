@@ -168,9 +168,9 @@ sbx_harden_dir() {
 }
 
 # stdin -> stdout, safe to print on a terminal. Text from a sandbox may carry escape
-# sequences: invalid UTF-8 is dropped, then C0 (except \n \t), DEL, C1 and bidi controls.
+# sequences: invalid UTF-8 and non-Unicode code points (iconv -c on macOS lets those through) are dropped, then C0 (except \n \t), DEL, C1 and bidi controls.
 # iconv -c can exit non-zero after dropping bytes; that is not a failure. perl's is.
 sbx_sanitize() {
   { iconv -c -f UTF-8 -t UTF-8 || true; } |
-    perl -CSD -pe 's/[\x{00}-\x{08}\x{0B}-\x{1F}\x{7F}-\x{9F}\x{202A}-\x{202E}\x{2066}-\x{2069}]//g'
+    perl -CSD -pe 's/[^\x{0}-\x{D7FF}\x{E000}-\x{10FFFF}]//g; s/[\x{00}-\x{08}\x{0B}-\x{1F}\x{7F}-\x{9F}\x{202A}-\x{202E}\x{2066}-\x{2069}]//g'
 }
