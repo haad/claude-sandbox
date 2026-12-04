@@ -1,0 +1,3 @@
+#!/bin/bash
+# The only way sessions start claude: repo-provided agent config is closed off.
+exec claude --dangerously-skip-permissions --setting-sources user --strict-mcp-config --plugin-dir /opt/sbx/plugin "$@"

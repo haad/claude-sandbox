@@ -1,0 +1,439 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "review.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run",
+    "summary",
+    "findings",
+    "prs",
+    "exec_surface",
+    "notes"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "base_ref",
+        "base_sha",
+        "reviewed_at",
+        "scope",
+        "tools",
+        "passes",
+        "cost_usd",
+        "limitations"
+      ],
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "base_ref": {
+          "type": "string"
+        },
+        "base_sha": {
+          "type": "string"
+        },
+        "reviewed_at": {
+          "type": "string",
+          "description": "RFC 3339"
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "base",
+            "prs"
+          ],
+          "properties": {
+            "base": {
+              "type": "boolean"
+            },
+            "prs": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "version",
+              "status",
+              "note"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ran",
+                  "failed",
+                  "skipped"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "passes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "status",
+              "cost_usd",
+              "turns"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^(base|pr-[0-9]+)$"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "failed",
+                  "budget"
+                ]
+              },
+              "cost_usd": {
+                "type": "number"
+              },
+              "turns": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "cost_usd": {
+          "type": "number",
+          "description": "sum over passes"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headline",
+        "top_risk",
+        "safe_to_merge"
+      ],
+      "properties": {
+        "headline": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "top_risk": {
+          "type": "string"
+        },
+        "safe_to_merge": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Finding"
+      }
+    },
+    "prs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PrVerdict"
+      }
+    },
+    "exec_surface": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ExecEntry"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "definitions": {
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "target",
+        "severity",
+        "confidence",
+        "category",
+        "source",
+        "title",
+        "file",
+        "line",
+        "scenario",
+        "evidence",
+        "fix",
+        "refs"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^F-[0-9]{3,}$"
+        },
+        "target": {
+          "type": "string",
+          "pattern": "^(base|pr-[0-9]+)$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low",
+            "info"
+          ],
+          "description": "critical: remotely exploitable or directly harmful now; high: serious, needs a realistic precondition; medium: real weakness, limited impact or hard to reach; low: hardening gap; info: observation."
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "confirmed",
+            "likely",
+            "speculative"
+          ],
+          "description": "confirmed: traced end to end or reproduced; likely: strong evidence, one link unverified; speculative: plausible, needs a build or test."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "credential-exposure",
+            "injection",
+            "rce",
+            "ssrf",
+            "authz",
+            "dos",
+            "supply-chain",
+            "ci",
+            "exec-surface",
+            "data-exposure",
+            "concurrency",
+            "crypto",
+            "config",
+            "malicious-intent",
+            "prompt-injection",
+            "other"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "manual",
+            "gitleaks",
+            "osv-scanner",
+            "exec-surface-scan",
+            "injection-scan"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scenario": {
+          "type": "string",
+          "minLength": 1,
+          "description": "trigger and impact"
+        },
+        "evidence": {
+          "type": "string",
+          "description": "short quote or command output, may be empty"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "CVE/GHSA ids only when certain"
+        }
+      }
+    },
+    "PrVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "title",
+        "author",
+        "head_sha",
+        "verdict",
+        "model_verdict",
+        "floor_reasons",
+        "scope_matches_description",
+        "out_of_scope_files",
+        "exec_surface_changes",
+        "overlaps_with",
+        "finding_ids",
+        "required_changes",
+        "notes"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "head_sha": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "merge",
+            "merge_after_changes",
+            "reject",
+            "needs_human"
+          ]
+        },
+        "model_verdict": {
+          "type": "string",
+          "enum": [
+            "merge",
+            "merge_after_changes",
+            "reject",
+            "needs_human"
+          ]
+        },
+        "floor_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scope_matches_description": {
+          "type": "boolean"
+        },
+        "out_of_scope_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exec_surface_changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "overlaps_with": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "required_changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "ExecEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "kind",
+        "trigger",
+        "note"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "git-attributes",
+            "submodule",
+            "git-hooks",
+            "pre-commit",
+            "package-script",
+            "build-script",
+            "ci",
+            "editor",
+            "env-loader",
+            "devcontainer",
+            "agent-config",
+            "other"
+          ]
+        },
+        "trigger": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

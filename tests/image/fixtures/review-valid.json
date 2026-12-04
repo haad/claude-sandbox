@@ -1,0 +1,37 @@
+{
+  "schema_version": "1",
+  "run": {
+    "repo": "acme/widget",
+    "base_ref": "main",
+    "base_sha": "0123456789abcdef0123456789abcdef01234567",
+    "reviewed_at": "2026-12-04T10:00:00Z",
+    "scope": {"base": true, "prs": [7]},
+    "tools": [{"name": "gitleaks", "version": "8.0.0", "status": "ran", "note": ""}],
+    "passes": [
+      {"id": "base", "status": "ok", "cost_usd": 1.25, "turns": 30},
+      {"id": "pr-7", "status": "ok", "cost_usd": 0.5, "turns": 12}
+    ],
+    "cost_usd": 1.75,
+    "limitations": []
+  },
+  "summary": {"headline": "One medium finding in base; PR 7 is mergeable after changes.", "top_risk": "Unauthenticated admin route", "safe_to_merge": []},
+  "findings": [
+    {
+      "id": "F-001", "target": "base", "severity": "medium", "confidence": "likely",
+      "category": "authz", "source": "manual", "title": "Admin route lacks auth middleware",
+      "file": "src/server.js", "line": 42,
+      "scenario": "Any anonymous client can POST /admin/reset and wipe state.",
+      "evidence": "app.post('/admin/reset', handler)", "fix": "Mount the auth middleware on /admin.", "refs": []
+    }
+  ],
+  "prs": [
+    {
+      "number": 7, "title": "Bump deps", "author": "dependabot", "head_sha": "abcdef0123456789abcdef0123456789abcdef01",
+      "verdict": "merge_after_changes", "model_verdict": "merge_after_changes", "floor_reasons": [],
+      "scope_matches_description": true, "out_of_scope_files": [], "exec_surface_changes": [],
+      "overlaps_with": [], "finding_ids": [], "required_changes": ["Pin the action by SHA"], "notes": ""
+    }
+  ],
+  "exec_surface": [{"path": "package.json", "kind": "package-script", "trigger": "npm install", "note": "postinstall runs node setup.js"}],
+  "notes": []
+}

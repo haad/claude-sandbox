@@ -2,11 +2,13 @@
 FROM node:22-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git ca-certificates curl ripgrep iptables gosu \
+      git ca-certificates curl ripgrep iptables gosu jq \
     && rm -rf /var/lib/apt/lists/* \
     && update-alternatives --set iptables /usr/sbin/iptables-legacy
 
-RUN npm install -g @anthropic-ai/claude-code
+ARG CLAUDE_CODE_VERSION=2.1.321
+RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
+    && mkdir -p /opt/sbx && echo $CLAUDE_CODE_VERSION > /opt/sbx/claude-code.version
 
 # /work is a host bind mount owned by a foreign uid; inside the sandbox that is fine
 RUN git config --system safe.directory '*' && git config --system core.fileMode false \
@@ -123,9 +125,15 @@ echo "clone: done" >&2
 EOF
 RUN chmod 755 /usr/local/bin/init-firewall.sh /usr/local/bin/sbx-clone-inner
 
+COPY image/ /opt/sbx/
+RUN npm install --prefix /opt/sbx ajv@8.17.1 \
+    && chmod 755 /opt/sbx/bin/* \
+    && install -D -m 644 -o root /opt/sbx/etc/managed-settings.json /etc/claude-code/managed-settings.json
+
+ENV PATH=/opt/sbx/bin:$PATH
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /work
 
 # root only to install the firewall; the script drops to 'node' (uid 1000) before exec
 ENTRYPOINT ["/usr/local/bin/init-firewall.sh"]
-CMD ["claude", "--dangerously-skip-permissions"]
+CMD ["sbx-claude"]

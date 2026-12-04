@@ -1,0 +1,162 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "pr-pass.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "scope_matches_description",
+    "out_of_scope_files",
+    "exec_surface_changes",
+    "required_changes",
+    "notes",
+    "findings",
+    "limitations"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "merge",
+        "merge_after_changes",
+        "reject",
+        "needs_human"
+      ]
+    },
+    "scope_matches_description": {
+      "type": "boolean"
+    },
+    "out_of_scope_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "exec_surface_changes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "required_changes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "string"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PassFinding"
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "definitions": {
+    "PassFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "severity",
+        "confidence",
+        "category",
+        "source",
+        "title",
+        "file",
+        "line",
+        "scenario",
+        "evidence",
+        "fix",
+        "refs"
+      ],
+      "properties": {
+        "severity": {
+          "type": "string",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low",
+            "info"
+          ],
+          "description": "critical: remotely exploitable or directly harmful now; high: serious, needs a realistic precondition; medium: real weakness, limited impact or hard to reach; low: hardening gap; info: observation."
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "confirmed",
+            "likely",
+            "speculative"
+          ],
+          "description": "confirmed: traced end to end or reproduced; likely: strong evidence, one link unverified; speculative: plausible, needs a build or test."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "credential-exposure",
+            "injection",
+            "rce",
+            "ssrf",
+            "authz",
+            "dos",
+            "supply-chain",
+            "ci",
+            "exec-surface",
+            "data-exposure",
+            "concurrency",
+            "crypto",
+            "config",
+            "malicious-intent",
+            "prompt-injection",
+            "other"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "const": "manual"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scenario": {
+          "type": "string",
+          "minLength": 1,
+          "description": "trigger and impact"
+        },
+        "evidence": {
+          "type": "string",
+          "description": "short quote or command output, may be empty"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "CVE/GHSA ids only when certain"
+        }
+      }
+    }
+  }
+}
