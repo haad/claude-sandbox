@@ -79,7 +79,16 @@ test('backslash cannot unescape', () => {
 
 test('defang is case-insensitive and covers other schemes', () => {
   assert.strictEqual(inline('HTTP://a Https://b ftp://c file://d javascript:e data:f'),
-    'hxxp://a hxxps://b fxp://c fxle://d javascript[:]e data[:]f');
+    'hxxp://a hxxps://b fxp://c fxle://d javascript\\[:\\]e data\\[:\\]f');
+});
+
+test('defang brackets are escaped, never live links', () => {
+  for (const x of ['www.(//e)', 'data:(//e)', 'javascript:(//e)', 'WWW.(//e)']) {
+    const out = inline(x);
+    assert.ok(out.includes('['), x);
+    assert.ok(!/(^|[^\\])\[/.test(out), `${x} -> ${out}`);
+    assert.ok(!/(^|[^\\])\]/.test(out), `${x} -> ${out}`);
+  }
 });
 
 test('line separators', () => {
