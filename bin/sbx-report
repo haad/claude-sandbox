@@ -1,0 +1,32 @@
+#!/bin/bash
+# Print a sandbox run's review.md with control characters stripped.
+#
+#   sbx-report [out-dir]
+#
+# Default: the newest dir under $SBX_OUT_ROOT that contains review.md.
+# review.md was rendered in the VM from untrusted content: it only ever reaches the
+# terminal through sbx_sanitize, and review.json is never read here.
+# Env:   SBX_ROOT / SBX_OUT_ROOT   (default ~/sandbox, output in $SBX_ROOT/out)
+set -euo pipefail
+. "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
+
+DIR="${1:-}"
+if [ -z "$DIR" ]; then
+  [ -d "$SBX_OUT_ROOT" ] || { echo "sbx-report: no output dir $SBX_OUT_ROOT" >&2; exit 1; }
+  while IFS= read -r d; do
+    if [ -d "$SBX_OUT_ROOT/$d" ] && [ ! -L "$SBX_OUT_ROOT/$d" ] \
+       && [ -f "$SBX_OUT_ROOT/$d/review.md" ] && [ ! -L "$SBX_OUT_ROOT/$d/review.md" ]; then
+      DIR="$SBX_OUT_ROOT/$d"; break
+    fi
+  done < <(ls -1t "$SBX_OUT_ROOT")
+  [ -n "$DIR" ] || { echo "sbx-report: no run with a review.md under $SBX_OUT_ROOT" >&2; exit 1; }
+fi
+
+[ -d "$DIR" ] || { echo "sbx-report: '$DIR' is not a directory" >&2; exit 1; }
+[ -f "$DIR/review.md" ] && [ ! -L "$DIR/review.md" ] || { echo "sbx-report: no review.md in $DIR" >&2; exit 1; }
+
+if [ -t 1 ]; then
+  sbx_sanitize < "$DIR/review.md" | less
+else
+  sbx_sanitize < "$DIR/review.md"
+fi
