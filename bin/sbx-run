@@ -1,12 +1,17 @@
 #!/bin/bash
 # Run Claude Code in a hardened Apple container against an untrusted repo.
 #
-#   sbx-run <untrusted-repo-dir> [claude args | bash]
+#   sbx-run <clone-dir> [claude args | bash]
+#
+# Mode comes from <clone-dir>/.sbx-mode (written by sbx-clone), default ro:
+#   ro  read-only mount at /work, findings to /out, /out defanged afterwards
+#   rw  repo/ writable at /work/repo, registry egress, .git/config+hooks restored
+#       and the tree audited afterwards (new executables, .claude, .mcp.json, ...)
 #
 # Key:   macOS Keychain item "claude-sandbox" (see sbx-key in sandbox.zsh),
 #        or SANDBOX_ANTHROPIC_KEY in the environment.
 # Env:   SBX_ROOT       untrusted zone on the host     (default ~/sandbox, output in $SBX_ROOT/out)
-#        ALLOWED_HOSTS  egress, space separated       (default api.anthropic.com)
+#        ALLOWED_HOSTS  egress, space separated       (default api.anthropic.com; rw adds registries)
 #        SBX_CPUS / SBX_MEM                           (default 4 / 4g)
 set -euo pipefail
 . "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
@@ -39,24 +44,67 @@ fi
 export ANTHROPIC_API_KEY="$SANDBOX_ANTHROPIC_KEY"
 unset SANDBOX_ANTHROPIC_KEY
 
-# --- per-run output dir -------------------------------------------------------
-OUT="$SBX_OUT_ROOT/$(basename "$SRC")-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$OUT"
-echo "sandbox: src=$SRC (ro)  out=$OUT  egress=${ALLOWED_HOSTS:-api.anthropic.com}" >&2
+# --- mode: ro (analysis) or rw (development), from the clone's marker ---------
+# rw is honoured only for clones under SBX_SRC_ROOT with a real repo/ and repo/.git,
+# so a stray tarball carrying a .sbx-mode cannot buy itself a writable mount.
+MODE=$(sbx_mode "$SRC")
+if [ "$MODE" = rw ]; then
+  case "$SRC/" in "$(cd "$SBX_SRC_ROOT" 2>/dev/null && pwd -P)"/*) ;; *)
+    echo "sbx-run: '$SRC' has an rw marker but is not under SBX_SRC_ROOT ($SBX_SRC_ROOT); treating as ro" >&2; MODE=ro;;
+  esac
+fi
+if [ "$MODE" = rw ]; then
+  [ -d "$SRC/repo" ] && [ ! -L "$SRC/repo" ] || { echo "sbx-run: rw clone: $SRC/repo is not a real directory" >&2; exit 1; }
+  [ -d "$SRC/repo/.git" ] && [ ! -L "$SRC/repo/.git" ] || { echo "sbx-run: rw clone: $SRC/repo/.git is not a real directory" >&2; exit 1; }
+fi
 
+COMMON=(--dns 1.1.1.1 --cap-add CAP_NET_ADMIN
+        --read-only --tmpfs /tmp --tmpfs /run --tmpfs /home/node
+        --cpus "${SBX_CPUS:-4}" --memory "${SBX_MEM:-4g}"
+        -e ANTHROPIC_API_KEY)
 rc=0
-container run $(sbx_tty) --rm \
-  --dns 1.1.1.1 \
-  --cap-add CAP_NET_ADMIN \
-  --read-only --tmpfs /tmp --tmpfs /run --tmpfs /home/node \
-  --mount "type=bind,source=$SRC,target=/work,readonly" \
-  -v "$OUT:/out" \
-  --cpus "${SBX_CPUS:-4}" --memory "${SBX_MEM:-4g}" \
-  -e ANTHROPIC_API_KEY \
-  ${ALLOWED_HOSTS:+-e ALLOWED_HOSTS="$ALLOWED_HOSTS"} \
-  "$IMAGE" "$@" || rc=$?
 
-# --- the sandbox wrote to $OUT: make it inert before anything on the host reads it
-sbx_harden_dir "$OUT" defang
-if [ -z "$(ls -A "$OUT")" ]; then rmdir "$OUT"; else echo "sandbox: output in $OUT (read-only, quarantined, dotfiles renamed _dot_*)" >&2; fi
+if [ "$MODE" = ro ]; then
+  # ---- ro: read-only source, findings to a fresh /out, /out defanged afterwards
+  OUT="$SBX_OUT_ROOT/$(basename "$SRC")-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$OUT"
+  echo "sandbox: mode=ro  src=$SRC (ro)  out=$OUT  egress=${ALLOWED_HOSTS:-api.anthropic.com}" >&2
+  container run $SBX_TTY --rm "${COMMON[@]}" \
+    --mount "type=bind,source=$SRC,target=/work,readonly" \
+    -v "$OUT:/out" \
+    ${ALLOWED_HOSTS:+-e ALLOWED_HOSTS="$ALLOWED_HOSTS"} \
+    "$IMAGE" "$@" || rc=$?
+  sbx_harden_dir "$OUT" defang
+  if [ -z "$(ls -A "$OUT")" ]; then rmdir "$OUT"; else echo "sandbox: output in $OUT (read-only, quarantined, dotfiles renamed _dot_*)" >&2; fi
+else
+  # ---- rw: writable repo/, registry egress, git metadata restored and tree audited afterwards
+  EGRESS="${ALLOWED_HOSTS:-$SBX_RW_EGRESS}"
+  SNAP=$(mktemp -d)
+  sbx_git_snapshot "$SRC/repo" "$SNAP" || { rm -rf "$SNAP"; exit 2; }
+  sbx_rw_baseline "$SRC/repo" "$SNAP"
+
+  # Post-run protection must run no matter how we get here: agent exit code,
+  # a failing step, SIGINT/SIGHUP. Each step is independent; a failure is loud.
+  POSTRUN_DONE=0
+  rw_postrun() {
+    [ "$POSTRUN_DONE" = 1 ] && return; POSTRUN_DONE=1
+    set +e; trap - EXIT HUP INT TERM
+    local bad=0
+    sbx_git_restore "$SRC/repo" "$SNAP"; case $? in 0) ;; 2) bad=1;; *) echo "sandbox: WARNING: git restore failed, the clone is UNSAFE for host git" >&2; bad=1;; esac
+    sbx_rw_audit "$SRC/repo" "$SNAP" || { echo "sandbox: WARNING: audit failed, the clone is UNSAFE" >&2; bad=1; }
+    rm -rf "$SNAP"
+    [ $bad -eq 0 ] || echo "sandbox: WARNING: do not run git or open $SRC/repo on the host until you have looked at it" >&2
+  }
+  trap rw_postrun EXIT HUP INT TERM
+
+  META=(); [ -d "$SRC/pr-meta" ] && [ ! -L "$SRC/pr-meta" ] && META=(--mount "type=bind,source=$SRC/pr-meta,target=/work/pr-meta,readonly")
+  echo "sandbox: mode=rw  repo=$SRC/repo (writable)  egress=$EGRESS" >&2
+  container run $SBX_TTY --rm "${COMMON[@]}" \
+    -v "$SRC/repo:/work/repo" \
+    ${META[@]+"${META[@]}"} \
+    -w /work/repo \
+    -e ALLOWED_HOSTS="$EGRESS" \
+    "$IMAGE" "$@" || rc=$?
+  rw_postrun
+fi
 exit $rc

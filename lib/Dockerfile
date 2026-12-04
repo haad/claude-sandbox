@@ -9,7 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN npm install -g @anthropic-ai/claude-code
 
 # /work is a host bind mount owned by a foreign uid; inside the sandbox that is fine
-RUN git config --system safe.directory '*' && git config --system core.fileMode false
+RUN git config --system safe.directory '*' && git config --system core.fileMode false \
+    && git config --system user.name claude-sandbox && git config --system user.email claude-sandbox@localhost
 
 COPY <<'EOF' /usr/local/bin/init-firewall.sh
 #!/bin/bash

@@ -33,8 +33,8 @@ to `~/.claude-sandbox` (or a prefix you give it); re-run it to update.
 | File | Role |
 |---|---|
 | `bin/sbx-run` | Runs a session: mount guards, Keychain key, per-run out dir, post-run hardening of `/out`. |
-| `bin/sbx-clone` | Clones a GitHub repo, all PR heads and PR metadata inside a VM, then hardens the result on the host. |
-| `lib/lib.sh` | Shared: `SBX_ROOT` paths, runtime checks and `sbx_harden_dir`, the host-side defang routine. Never follows symlinks. |
+| `bin/sbx-clone` | Clones a GitHub repo, all PR heads and PR metadata inside a VM, then hardens the result on the host (ro) or leaves it writable (`--rw`). |
+| `lib/lib.sh` | Shared: `SBX_ROOT` paths, runtime checks, `SBX_TTY`, mode handling, the rw git restore and audit, and `sbx_harden_dir`, the host-side defang routine. Never follows symlinks. |
 | `lib/sandbox.zsh` | Thin zsh functions over the scripts plus directory completion. |
 | `lib/Dockerfile` | `node:22-bookworm-slim` + Claude Code + `iptables-legacy` + `gosu`. Firewall and in-VM clone script are embedded as heredocs, so this is the only build input. |
 | `install.sh` | Copies `bin/` and `lib/` to the prefix and prints the `.zshrc` lines. |
@@ -71,7 +71,7 @@ The image stays until `container image rm claude-sandbox`.
 ## Use
 
 ```bash
-sbx-clone owner/repo          # inside a VM: clone, every PR head as origin/pr/N, PR metadata. -> $SBX_ROOT/src/<repo>
+sbx-clone [--rw] owner/repo   # inside a VM: clone, every PR head as origin/pr/N, PR metadata. -> $SBX_ROOT/src/<repo>
 sbx $SBX_ROOT/src/repo        # Claude Code in the sandbox: /work/repo (read-only) and /work/pr-meta
 sbx-shell $SBX_ROOT/src/repo  # same sandbox, bash instead of claude
 sbx-out                       # list output dirs, newest first
@@ -81,6 +81,57 @@ sbx-build                     # rebuild after editing the Dockerfile
 Each run gets its own output dir, `$SBX_ROOT/out/<name>-<timestamp>`. Tell
 Claude to write findings to `/out`. If it needs to build or run tests, it can
 copy `/work/repo` to `/tmp` inside the VM, which is tmpfs and vanishes on exit.
+
+### rw mode
+
+The default is ro: analysis of code you do not trust. rw is for code you are
+developing and want the agent to edit and commit.
+
+```bash
+sbx-clone --rw owner/repo     # same VM clone, but the repo stays writable on the host
+sbx $SBX_ROOT/src/repo        # /work/repo is writable, no /out
+sbx-mode $SBX_ROOT/src/repo   # prints ro or rw
+```
+
+`sbx-clone` writes the mode to `<clone>/.sbx-mode`, next to `repo/` and
+`pr-meta/`. That directory is never mounted, so the agent cannot change its
+own mode. A missing, garbage or symlinked marker means ro. `sbx-run` honours
+rw only when the clone is under `SBX_SRC_ROOT` and `repo/` and `repo/.git`
+are real directories, so a tarball that carries a `.sbx-mode` cannot buy a
+writable mount.
+
+| | ro | rw |
+|---|---|---|
+| `/work/repo` | read-only mount | writable, working dir |
+| `/out` | per-run dir, defanged afterwards | none |
+| Egress | `api.anthropic.com` | adds npm, PyPI, GitHub and the Go proxy and sumdb (`SBX_RW_EGRESS`) |
+| After the run | `sbx_harden_dir` on `/out` | git restore and audit of `repo/` |
+
+`ALLOWED_HOSTS` overrides the rw egress list the same way it does in ro. The
+clone itself is still hardened only in ro; rw trades that for a tree you can
+build in, so the post-run steps below carry the protection.
+
+The agent can plant things the host later executes, so every rw run is
+bracketed. Before the run `sbx_git_snapshot` copies `.git/config`,
+`.git/hooks` and the in-tree `core.hooksPath` directory, and
+`sbx_rw_baseline` records executables and checksums of the watched paths.
+It refuses to start if `.git` or `.git/config` is a symlink or not a regular
+file. After the run, on any exit including SIGINT:
+
+- `sbx_git_restore` puts back `.git/config`, `.git/hooks` and the
+  `core.hooksPath` directory if they changed, deletes `commondir`,
+  `config.worktree`, `worktrees` and `modules` under `.git`, and renames
+  nested `.git` entries to `_dot_git`. If `.git` itself was replaced by a
+  gitfile or symlink, the repo is moved to `repo.UNSAFE-<timestamp>`.
+- `sbx_rw_audit` deletes symlinks that point outside the clone or dangle,
+  lists new executables, and reports changes to the watched paths
+  (`SBX_WATCHED`): `.claude`, `.mcp.json`, `.envrc`, `.vscode`,
+  `.github/workflows`, `.pre-commit-config.yaml`, `.husky`, `lefthook.yml`,
+  `.lefthook.yml`. It reports; it does not revert. Read the diff before you
+  trust the tree.
+
+Read `audit: clean` or the list of findings at the end of the run. A
+`WARNING: ... UNSAFE` line means do not run git on that clone.
 
 ### What crosses the VM boundary, and how
 
@@ -173,7 +224,10 @@ gitleaks git . --redact -v          # look at "scanned ~N bytes", not just "no l
 - **Do not add `--cap-drop ALL`.** iptables fails at init even with
   `CAP_NET_ADMIN` re-added. Default caps plus `CAP_NET_ADMIN` work, and all
   caps are gone after the drop to `node` anyway.
-- **TTY.** `sbx-run` passes `-it` only when stdin and stdout are terminals.
+- **TTY.** `lib.sh` sets `SBX_TTY=-it` once, when it is sourced, only if
+  stdin and stdout are terminals; `sbx-run` and `sbx-clone` pass it to
+  `container run`. It cannot be a function called as `$(sbx_tty)`, because
+  stdout is a pipe inside command substitution and the test is always false.
   `container` returns `ENOTSUP` if asked for a TTY without one.
 
 ## Verifying the sandbox

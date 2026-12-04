@@ -5,11 +5,14 @@
 SBX_LIB="${0:A:h}"            # .../lib  (Dockerfile, lib.sh, this file)
 SBX_BIN="${SBX_LIB:h}/bin"    # .../bin  (sbx-run, sbx-clone)
 
-# sbx <repo-dir> [claude args]   run Claude Code in the sandbox against a repo
+# sbx <clone-dir> [claude args]  run Claude Code in the sandbox; mode (ro/rw) comes from the clone
 sbx() { "$SBX_BIN/sbx-run" "$@"; }
 
-# sbx-shell <repo-dir>           same sandbox, plain bash instead of claude
-sbx-shell() { "$SBX_BIN/sbx-run" "${1:?repo dir}" bash; }
+# sbx-shell <clone-dir>          same sandbox, plain bash instead of claude
+sbx-shell() { "$SBX_BIN/sbx-run" "${1:?clone dir}" bash; }
+
+# sbx-mode <clone-dir>           print ro or rw
+sbx-mode() { ( . "$SBX_LIB/lib.sh"; sbx_mode "${1:?clone dir}" ); }
 
 # sbx-build                      rebuild the image after editing the Dockerfile
 sbx-build() {
@@ -26,7 +29,8 @@ sbx-key() {
     && echo "stored in Keychain as 'claude-sandbox'"
 }
 
-# sbx-clone <owner/repo|url> [dest]   clone + all PR heads + PR metadata, inside a VM
+# sbx-clone [--rw] <owner/repo|url> [dest]   clone + all PR heads + PR metadata, inside a VM
+#                                 default ro (analysis, hardened); --rw lets the agent edit and commit
 sbx-clone() { "$SBX_BIN/sbx-clone" "$@"; }
 
 # sbx-out                        list run outputs, newest first
@@ -35,4 +39,4 @@ sbx-out() { ls -1t "${SBX_OUT_ROOT:-${SBX_ROOT:-$HOME/sandbox}/out}"; }
 # sbx-clean                      remove stopped sandbox containers (normally none, --rm)
 sbx-clean() { container ls -a 2>/dev/null | awk '$2 ~ /claude-sandbox/ && $5 != "running" {print $1}' | xargs -r container rm; }
 
-if (( $+functions[compdef] )); then compdef '_files -/' sbx sbx-shell; fi
+if (( $+functions[compdef] )); then compdef '_files -/' sbx sbx-shell sbx-mode; fi
