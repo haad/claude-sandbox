@@ -174,3 +174,41 @@ sbx_sanitize() {
   { iconv -c -f UTF-8 -t UTF-8 || true; } |
     perl -CSD -pe 's/[^\x{0}-\x{D7FF}\x{E000}-\x{10FFFF}]//g; s/[\x{00}-\x{08}\x{0B}-\x{1F}\x{7F}-\x{9F}\x{202A}-\x{202E}\x{2066}-\x{2069}]//g'
 }
+
+# --- isolation self-test gate ------------------------------------------------------
+# Stamps live in $HOME/.claude-sandbox/state/selftest-<digest>.{ok,fail}, one per image.
+SBX_STATE_DIR="$HOME/.claude-sandbox/state"
+
+# The digest of the image `container run $IMAGE` uses: the DIGEST column of the single
+# "$IMAGE latest" row of `container image ls`. More or fewer rows is an error, not a guess.
+sbx_image_digest() {
+  local d n
+  d=$(container image ls 2>/dev/null | awk -v img="$IMAGE" '$1 == img && $2 == "latest" {print $3}')
+  n=$(printf '%s' "$d" | grep -c . || true)
+  [ "$n" -eq 1 ] || { echo "sandbox: want exactly one '$IMAGE latest' row in 'container image ls', found $n" >&2; return 1; }
+  case "$d" in ""|*[!0-9a-f]*) echo "sandbox: unexpected image digest '$d'" >&2; return 1;; esac
+  printf '%s\n' "$d"
+}
+
+# sbx_selftest_gate <command args...>: called by sbx-run before any container run.
+# Not for `bash` (sbx-shell), the self-test itself, or SBX_ALLOW_UNISOLATED=1.
+sbx_selftest_gate() {
+  [ "${SBX_SELFTEST:-}" = 1 ] && return 0
+  [ "${1:-}" = bash ] && return 0
+  if [ "${SBX_ALLOW_UNISOLATED:-}" = 1 ]; then
+    echo "sandbox: WARNING: SBX_ALLOW_UNISOLATED=1, running without a passing isolation self-test" >&2
+    return 0
+  fi
+  local d s
+  d=$(sbx_image_digest) || exit 3
+  s="$SBX_STATE_DIR/selftest-$d"
+  [ -f "$s.ok" ] && return 0
+  if [ ! -f "$s.fail" ]; then
+    echo "sandbox: image $d has no isolation self-test yet, running it" >&2
+    "$(dirname "${BASH_SOURCE[0]}")/../bin/sbx-selftest" >&2 || true
+    [ -f "$s.ok" ] && return 0
+  fi
+  [ -f "$s.fail" ] && grep '^FAIL ' "$s.fail" >&2
+  echo "sandbox: isolation self-test failed for this image; rebuild, or set SBX_ALLOW_UNISOLATED=1 to run anyway" >&2
+  exit 3
+}

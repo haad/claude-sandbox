@@ -14,11 +14,17 @@ sbx-shell() { "$SBX_BIN/sbx-run" "${1:?clone dir}" bash; }
 # sbx-mode <clone-dir>           print ro or rw
 sbx-mode() { ( . "$SBX_LIB/lib.sh"; sbx_mode "${1:?clone dir}" ); }
 
-# sbx-build                      rebuild the image after editing the Dockerfile
+# sbx-build                      rebuild the image, then run the isolation self-test on it
+#                                 (OSV_DB_STAMP refreshes the osv-scanner database once a day)
 sbx-build() {
   container builder status >/dev/null 2>&1 || container builder start --dns 1.1.1.1 --cpus 4 --memory 4g
-  container build -t claude-sandbox "$SBX_LIB"
+  container build --dns 1.1.1.1 --build-arg OSV_DB_STAMP="$(date +%Y%m%d)" -t claude-sandbox:latest "$SBX_LIB" || return
+  ( . "$SBX_LIB/lib.sh"; d=$(sbx_image_digest) && echo "sbx-build: claude-sandbox:latest is $d" ) || return
+  "$SBX_BIN/sbx-selftest"
 }
+
+# sbx-selftest                   rerun the isolation self-test for the current image (clears its stamp)
+sbx-selftest() { "$SBX_BIN/sbx-selftest" "$@"; }
 
 # sbx-key                        store a dedicated, spend-capped API key in Keychain
 sbx-key() {

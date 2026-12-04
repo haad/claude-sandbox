@@ -1,0 +1,37 @@
+#!/bin/bash
+# Prove the current image keeps repo-provided agent config (CLAUDE.md, .claude/,
+# hooks, .mcp.json) away from Claude, and record the result for that image digest:
+#
+#   sbx-selftest        -> ~/.claude-sandbox/state/selftest-<digest>.ok | .fail
+#
+# Runs sbx-selftest-inner in the sandbox (three haiku calls, cents). Trusts only the
+# exit code; the inner PASS/FAIL lines are printed and stored through sbx_sanitize.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/../lib/lib.sh"
+sbx_require_runtime
+
+digest=$(sbx_image_digest)
+stamp="$SBX_STATE_DIR/selftest-$digest"
+src="$SBX_STATE_DIR/selftest-src"     # empty, mounted read-only at /work
+mkdir -p "$src"
+rm -f "$stamp.ok" "$stamp.fail"
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+echo "sbx-selftest: image $digest, isolation self-test (3 haiku calls)" >&2
+rc=0
+SBX_SELFTEST=1 "$here/sbx-run" "$src" sbx-selftest-inner > "$tmp/out" 2> "$tmp/err" < /dev/null || rc=$?
+sbx_sanitize < "$tmp/out" | grep -E '^(PASS|FAIL) ' | cut -c1-300 > "$tmp/lines" || true
+cat "$tmp/lines"
+
+if [ $rc -eq 0 ]; then
+  mv "$tmp/lines" "$stamp.ok"
+  echo "sbx-selftest: PASS, recorded $stamp.ok" >&2
+  exit 0
+fi
+grep -q '^FAIL ' "$tmp/lines" || echo "FAIL selftest: no result from the sandbox (exit $rc); fix that and rerun sbx-selftest" >> "$tmp/lines"
+echo "sbx-selftest: last sandbox messages:" >&2
+sbx_sanitize < "$tmp/err" | tail -n 20 | cut -c1-300 >&2
+mv "$tmp/lines" "$stamp.fail"
+echo "sbx-selftest: FAIL (exit $rc), recorded $stamp.fail" >&2
+exit 1

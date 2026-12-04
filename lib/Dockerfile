@@ -151,8 +151,10 @@ RUN set -eu; arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
 
 # osv-scanner offline database, seeded by scanning one dummy lockfile per ecosystem.
 # Its age is reported in the osv-scanner tool note (file mtimes); rebuild to refresh.
+# OSV_DB_STAMP (sbx-build passes the date) busts this layer's cache once a day.
 ENV OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/opt/sbx/osv-db
-RUN set -eu; d=$(mktemp -d); cd "$d"; \
+ARG OSV_DB_STAMP=unset
+RUN set -eu; echo "osv db stamp: $OSV_DB_STAMP"; d=$(mktemp -d); cd "$d"; \
     printf 'module seed\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.0\n' > go.mod; \
     echo '{"name":"seed","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"seed","version":"1.0.0"},"node_modules/lodash":{"version":"4.17.20"}}}' > package-lock.json; \
     echo 'django==2.2.0' > requirements.txt; \

@@ -13,6 +13,10 @@
 # Env:   SBX_ROOT       untrusted zone on the host     (default ~/sandbox, output in $SBX_ROOT/out)
 #        ALLOWED_HOSTS  egress, space separated       (default api.anthropic.com; rw adds registries)
 #        SBX_CPUS / SBX_MEM                           (default 4 / 4g)
+#        SBX_ALLOW_UNISOLATED=1  run even without a passing isolation self-test
+#
+# Every command except `bash` needs an .ok self-test stamp for the current image
+# (see sbx-selftest); without one it exits 3.
 set -euo pipefail
 . "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
 
@@ -41,6 +45,12 @@ if [ -z "${SANDBOX_ANTHROPIC_KEY:-}" ]; then
   SANDBOX_ANTHROPIC_KEY="$(security find-generic-password -s claude-sandbox -w 2>/dev/null || true)"
 fi
 [ -n "$SANDBOX_ANTHROPIC_KEY" ] || { echo "sbx-run: no API key. Run 'sbx-key' to store one in Keychain." >&2; exit 1; }
+
+# --- isolation gate: no session on an image without a passing self-test (exit 3) --
+# A self-test it starts runs sbx-run again, which takes the key from this env.
+export SANDBOX_ANTHROPIC_KEY
+sbx_selftest_gate ${@+"$@"}
+
 export ANTHROPIC_API_KEY="$SANDBOX_ANTHROPIC_KEY"
 unset SANDBOX_ANTHROPIC_KEY
 
