@@ -25,6 +25,7 @@ const review = merge(manifest, { base: readOpt(path.join(args.passes, 'base.json
 
 const v = validate('review', review);
 if (!v.ok) {
+  fs.rmSync(args.out, { force: true });
   fs.writeFileSync(path.join(path.dirname(args.out), 'review.invalid.json'), JSON.stringify(review, null, 2) + '\n');
   console.error(`review invalid:\n${v.errors.join('\n')}`);
   process.exit(1);

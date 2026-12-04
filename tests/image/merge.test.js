@@ -169,6 +169,10 @@ test('runner findings added', () => {
   assert.strictEqual(mine[0].severity, 'high');
   assert.strictEqual(mine[0].confidence, 'confirmed');
   assert.strictEqual(r.findings[7].id, 'F-008');
+  // tie-break: same severity and confidence, model finding before the injection-scan finding
+  const iModel = mine.findIndex((f) => f.title === 'PR216 medium');
+  const iInj = mine.findIndex((f) => f.source === 'injection-scan' && f.file === 'src/a.js');
+  assert.ok(iModel >= 0 && iModel < iInj, `${iModel} < ${iInj}`);
 });
 
 test('long runner title truncated to 120', () => {
@@ -236,7 +240,7 @@ test('sbx-merge CLI exit codes', () => {
   r = cli(path.join(dir, 'm2.json'));
   assert.strictEqual(r.status, 0, r.stderr);
   m.repo = 5; // invalid review
-  fs.rmSync(out);
+  fs.writeFileSync(out, '{"stale":true}');
   fs.writeFileSync(path.join(dir, 'm3.json'), JSON.stringify(m));
   r = cli(path.join(dir, 'm3.json'));
   assert.strictEqual(r.status, 1);
