@@ -23,7 +23,7 @@
 set -euo pipefail
 . "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
 
-SRC="${1:?usage: sbx-run <untrusted-repo-dir> [claude args]}"; shift || true
+SRC="${1:?usage: sbx-run <clone-dir> [-p ... | claude ... | bash | command ...]}"; shift || true
 
 # --- guards -----------------------------------------------------------------
 [ -d "$SRC" ] || { echo "sbx-run: '$SRC' is not a directory" >&2; exit 1; }

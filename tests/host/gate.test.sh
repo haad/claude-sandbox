@@ -124,13 +124,18 @@ rm -f "$base/inner-rc"; : > "$base/runs"
 run_sbx "$root/bin/sbx-run" "$src"
 [ $code -eq 0 ] && [ -f "$state/selftest-$DIGEST.ok" ] || fail "(g) retry after recovery: exit $code, stamps: $(ls "$state")"
 
-# (h) a multibyte character cut at the 300-byte limit leaves no raw 0x9B (C1 CSI)
-reset
+# (h) a multibyte character at the 300-byte cut leaves valid UTF-8 without C1 controls
+# (U+0080-U+009F, e.g. CSI 0x9B), whether cut counts bytes (C, splits it) or characters
+c1_free() { # file -> 0 when valid UTF-8 with no C1 code point
+  iconv -f UTF-8 -t UTF-8 "$1" > /dev/null 2>&1 && perl -CSD -ne 'exit 1 if /[\x{80}-\x{9F}]/' "$1"
+}
 long="FAIL flags: $(printf 'a%.0s' $(seq 286))"   # 298 bytes, then U+26C0 = e2 9b 80
-inner 10 "$long\xe2\x9b\x80tail\n"
-run_sbx "$root/bin/sbx-selftest"
-if od -An -tx1 "$base/out" | grep -q '9b'; then fail "(h) 0x9b printed"; fi
-if od -An -tx1 "$state/selftest-$DIGEST.fail" | grep -q '9b'; then fail "(h) 0x9b stored"; fi
-grep -q '^FAIL flags: aaa' "$state/selftest-$DIGEST.fail" || fail "(h) line lost"
+for loc in C en_US.UTF-8; do
+  reset; inner 10 "$long\xe2\x9b\x80tail\n"
+  run_sbx env LC_ALL=$loc LANG=$loc "$root/bin/sbx-selftest"
+  c1_free "$base/out" || fail "(h) $loc: printed output not clean: $(od -An -tx1 "$base/out" | tail -2)"
+  c1_free "$state/selftest-$DIGEST.fail" || fail "(h) $loc: stored stamp not clean"
+  grep -q '^FAIL flags: aaa' "$state/selftest-$DIGEST.fail" || fail "(h) $loc: line lost"
+done
 
 exit $rc
