@@ -1,0 +1,50 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "total_cost_usd": 0.5,
+  "num_turns": 12,
+  "session_id": "s",
+  "structured_output": {
+    "findings": [
+      {
+        "severity": "low",
+        "confidence": "likely",
+        "category": "config",
+        "source": "manual",
+        "title": "Base low",
+        "file": "a.js",
+        "line": 3,
+        "scenario": "scenario for Base low",
+        "evidence": "",
+        "fix": "fix it",
+        "refs": []
+      },
+      {
+        "severity": "high",
+        "confidence": "confirmed",
+        "category": "rce",
+        "source": "manual",
+        "title": "Base high",
+        "file": "b.js",
+        "line": 9,
+        "scenario": "scenario for Base high",
+        "evidence": "",
+        "fix": "fix it",
+        "refs": []
+      }
+    ],
+    "exec_surface": [
+      {
+        "path": ".github/workflows/ci.yml",
+        "kind": "ci",
+        "trigger": "push",
+        "note": "runs on push"
+      }
+    ],
+    "notes": [
+      "base note"
+    ],
+    "limitations": []
+  }
+}

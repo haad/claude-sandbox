@@ -1,0 +1,32 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "total_cost_usd": 0.3,
+  "num_turns": 7,
+  "session_id": "s",
+  "structured_output": {
+    "verdict": "merge",
+    "scope_matches_description": true,
+    "out_of_scope_files": [],
+    "exec_surface_changes": [],
+    "required_changes": [],
+    "notes": "looks fine",
+    "findings": [
+      {
+        "severity": "medium",
+        "confidence": "likely",
+        "category": "authz",
+        "source": "manual",
+        "title": "PR216 medium",
+        "file": "x.js",
+        "line": null,
+        "scenario": "scenario for PR216 medium",
+        "evidence": "",
+        "fix": "fix it",
+        "refs": []
+      }
+    ],
+    "limitations": []
+  }
+}

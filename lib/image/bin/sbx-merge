@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+'use strict';
+// sbx-merge --manifest FILE --passes DIR --out FILE
+// Exit 0: valid, all passes ok. 2: valid, some passes failed. 1: invalid (written as review.invalid.json).
+const fs = require('fs');
+const path = require('path');
+const { merge } = require(path.join(__dirname, '..', 'lib', 'merge.js'));
+const { validate } = require(path.join(__dirname, '..', 'lib', 'validate.js'));
+
+const args = {};
+for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
+for (const k of ['manifest', 'passes', 'out']) {
+  if (!args[k]) { console.error('usage: sbx-merge --manifest FILE --passes DIR --out FILE'); process.exit(64); }
+}
+
+const readOpt = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return undefined; } };
+const manifest = JSON.parse(fs.readFileSync(args.manifest, 'utf8'));
+const prs = {};
+for (const pr of manifest.prs) prs[pr.number] = readOpt(path.join(args.passes, `pr-${pr.number}.json`));
+
+const review = merge(manifest, { base: readOpt(path.join(args.passes, 'base.json')), prs }, {
+  reviewed_at: new Date().toISOString(),
+  scope: { base: true, prs: manifest.prs.map((p) => p.number) },
+});
+
+const v = validate('review', review);
+if (!v.ok) {
+  fs.writeFileSync(path.join(path.dirname(args.out), 'review.invalid.json'), JSON.stringify(review, null, 2) + '\n');
+  console.error(`review invalid:\n${v.errors.join('\n')}`);
+  process.exit(1);
+}
+fs.writeFileSync(args.out, JSON.stringify(review, null, 2) + '\n');
+process.exit(review.run.passes.every((p) => p.status === 'ok') ? 0 : 2);

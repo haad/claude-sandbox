@@ -1,0 +1,81 @@
+{
+  "repo": "acme/widgets",
+  "base": {
+    "ref": "main",
+    "name": "main",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "hits": {
+      "gitleaks": [],
+      "osv": [],
+      "injection": []
+    }
+  },
+  "prs": [
+    {
+      "number": 216,
+      "title": "Fix parser",
+      "author": "alice",
+      "head_sha": "2160000000000000000000000000000000000000",
+      "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "files": [
+        "x.js"
+      ],
+      "exec_surface_files": [],
+      "overlaps_with": [
+        218
+      ],
+      "hits": {
+        "gitleaks": [],
+        "osv": [],
+        "injection": []
+      }
+    },
+    {
+      "number": 218,
+      "title": "Add cache",
+      "author": "bob",
+      "head_sha": "2180000000000000000000000000000000000000",
+      "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "files": [
+        "x.js"
+      ],
+      "exec_surface_files": [],
+      "overlaps_with": [
+        216
+      ],
+      "hits": {
+        "gitleaks": [],
+        "osv": [],
+        "injection": []
+      }
+    },
+    {
+      "number": 999,
+      "title": "Big change",
+      "author": "mallory",
+      "head_sha": "9990000000000000000000000000000000000000",
+      "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "files": [
+        "x.js"
+      ],
+      "exec_surface_files": [],
+      "overlaps_with": [],
+      "hits": {
+        "gitleaks": [],
+        "osv": [],
+        "injection": []
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "gitleaks",
+      "version": "8.0.0",
+      "status": "ran",
+      "note": ""
+    }
+  ],
+  "limitations": [
+    "osv database is 3 days old"
+  ]
+}

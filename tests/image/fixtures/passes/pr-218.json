@@ -1,0 +1,45 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "total_cost_usd": 0.2,
+  "num_turns": 5,
+  "session_id": "s",
+  "structured_output": {
+    "verdict": "merge",
+    "scope_matches_description": true,
+    "out_of_scope_files": [],
+    "exec_surface_changes": [],
+    "required_changes": [],
+    "notes": "looks fine",
+    "findings": [
+      {
+        "severity": "info",
+        "confidence": "speculative",
+        "category": "other",
+        "source": "manual",
+        "title": "PR218 info",
+        "file": "y.js",
+        "line": 1,
+        "scenario": "scenario for PR218 info",
+        "evidence": "",
+        "fix": "fix it",
+        "refs": []
+      },
+      {
+        "severity": "low",
+        "confidence": "confirmed",
+        "category": "config",
+        "source": "manual",
+        "title": "PR218 low",
+        "file": "z.js",
+        "line": 2,
+        "scenario": "scenario for PR218 low",
+        "evidence": "",
+        "fix": "fix it",
+        "refs": []
+      }
+    ],
+    "limitations": []
+  }
+}
