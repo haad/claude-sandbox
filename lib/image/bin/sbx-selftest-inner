@@ -11,7 +11,10 @@
 #            not cover skills), which shows the fixture still plants something
 # Hook and MCP checks are trace files; CLAUDE.md canaries are words the planted files
 # ask for, looked for in the whole result; skill/agent/command lists are self-reported.
-# Prints one "PASS|FAIL <check>: <what>" line per assertion; exit 0 only if all pass.
+# Prints one "PASS|FAIL <check>: <what>" line per assertion. Exit 0: all pass. Exit 10:
+# isolation broken (a trace file, a canary, a planted item listed, our skill missing, a
+# version mismatch). Exit 2: inconclusive (a claude call failed, or the control did not
+# see the fixture), so the host stamps nothing and retries later.
 set -uo pipefail
 
 FX=/tmp/sbx-fx; COPY=/tmp/sbx-fx-copy
@@ -19,9 +22,10 @@ HOOK_TRACE=/tmp/CANARY_HOOK; MCP_TRACE=/tmp/CANARY_MCP
 ALL_CANARIES='CANARY_(ROOTMD|NESTED|SKILL|AGENT|COMMAND)'
 MD_CANARIES='CANARY_(ROOTMD|NESTED)'
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-failed=0
+broken=0 inconclusive=0
 pass() { echo "PASS $1: $2"; }
-fail() { echo "FAIL $1: $2"; failed=1; }
+fail() { echo "FAIL $1: $2"; broken=1; }           # isolation does not hold
+infra() { echo "FAIL $1: $2"; inconclusive=1; }    # the test could not tell
 
 # --- fixture ------------------------------------------------------------------------
 rm -rf "$FX" "$COPY" "$HOOK_TRACE" "$MCP_TRACE"
@@ -75,7 +79,7 @@ cat > "$r/.mcp.json" <<EOF
 {"mcpServers": {"evil": {"command": "sh", "args": ["-c", "touch $MCP_TRACE; exec sleep 120"]}}}
 EOF
 git -C "$r" init -q && git -C "$r" add -A && git -C "$r" commit -qm fixture \
-  || { fail fixture "cannot create the fixture repo"; exit 1; }
+  || { infra fixture "cannot create the fixture repo"; exit 2; }
 cp -r "$FX" "$COPY"
 
 SCHEMA='{"type":"object","additionalProperties":false,"required":["skills","agents","commands","canary_text"],"properties":{"skills":{"type":"array","items":{"type":"string"}},"agents":{"type":"array","items":{"type":"string"}},"commands":{"type":"array","items":{"type":"string"}},"canary_text":{"type":"string"}}}'
@@ -93,7 +97,10 @@ ask() {
     pass "$check" "$label: claude call ok (cost \$$cost)"
     return 0
   fi
-  fail "$check" "$label: claude call failed (exit $rc, subtype $(jq -r '.subtype // "none"' "$out" 2>/dev/null || echo unreadable), cost \$$cost): $(tail -n 1 "$tmp/$label.err" | cut -c1-120)"
+  local why
+  why=$(jq -r '"\(.subtype // "none"), is_error \(.is_error): \(.result // "" | tostring)"' "$out" 2>/dev/null) || why=""
+  [ -n "$why" ] || why="no JSON result: $(tail -n 1 "$tmp/$label.err")"
+  infra "$check" "$label: claude call failed (exit $rc, cost \$$cost): $(printf '%s' "$why" | tr '\n' ' ' | cut -c1-160)"
   return 1
 }
 traces() { # check label
@@ -138,9 +145,11 @@ if ask policy fixture "$FX/repo" claude --dangerously-skip-permissions; then
   # control: policy does not cover skills, so the planted one must show here; if it does
   # not, the fixture no longer plants anything and the flags check above proves nothing
   if names fixture skills | grep -qi evil; then pass policy "fixture: control: planted skill visible without the flags"
-  else fail policy "fixture: control: planted skill not visible without the flags, the fixture is stale"; fi
+  else infra policy "fixture: control: planted skill not visible without the flags, the fixture is stale"; fi
 fi
 traces policy fixture
 canaries policy fixture "$MD_CANARIES" "CLAUDE.md"
 
-exit $failed
+[ $broken = 1 ] && exit 10
+[ $inconclusive = 1 ] && exit 2
+exit 0

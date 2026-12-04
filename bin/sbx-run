@@ -1,7 +1,10 @@
 #!/bin/bash
 # Run Claude Code in a hardened Apple container against an untrusted repo.
 #
-#   sbx-run <clone-dir> [claude args | bash]
+#   sbx-run <clone-dir>                  interactive Claude (the image's CMD, sbx-claude)
+#   sbx-run <clone-dir> -p ... | claude ...  Claude, always through sbx-claude's isolation flags
+#   sbx-run <clone-dir> bash             plain shell, the only command not gated
+#   sbx-run <clone-dir> <command ...>    any other command in the image
 #
 # Mode comes from <clone-dir>/.sbx-mode (written by sbx-clone), default ro:
 #   ro  read-only mount at /work, findings to /out, /out defanged afterwards
@@ -15,8 +18,8 @@
 #        SBX_CPUS / SBX_MEM                           (default 4 / 4g)
 #        SBX_ALLOW_UNISOLATED=1  run even without a passing isolation self-test
 #
-# Every command except `bash` needs an .ok self-test stamp for the current image
-# (see sbx-selftest); without one it exits 3.
+# Every command except a bare `bash` needs an .ok self-test stamp for the current
+# image (see sbx-selftest); without one it exits 3.
 set -euo pipefail
 . "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
 
@@ -39,6 +42,13 @@ for f in .ssh .aws .gnupg .kube; do
   [ -e "$SRC/$f" ] && { echo "sbx-run: '$SRC/$f' exists in the source dir, refusing" >&2; exit 1; }
 done
 sbx_require_runtime
+
+# Claude never starts without the isolation flags: leading options are claude args
+# (the CMD is replaced, not appended to), and a bare `claude` becomes sbx-claude.
+case "${1:-}" in
+  -*) set -- sbx-claude "$@";;
+  claude) shift; set -- sbx-claude ${@+"$@"};;
+esac
 
 # --- key: keychain first, env override, never on the command line -------------
 if [ -z "${SANDBOX_ANTHROPIC_KEY:-}" ]; then

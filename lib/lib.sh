@@ -191,10 +191,12 @@ sbx_image_digest() {
 }
 
 # sbx_selftest_gate <command args...>: called by sbx-run before any container run.
-# Not for `bash` (sbx-shell), the self-test itself, or SBX_ALLOW_UNISOLATED=1.
+# Not for plain `bash` (sbx-shell, no further args), the self-test itself, or
+# SBX_ALLOW_UNISOLATED=1. No stamp (never tested, or the last test was inconclusive):
+# run the test now.
 sbx_selftest_gate() {
   [ "${SBX_SELFTEST:-}" = 1 ] && return 0
-  [ "${1:-}" = bash ] && return 0
+  [ $# -eq 1 ] && [ "$1" = bash ] && return 0
   if [ "${SBX_ALLOW_UNISOLATED:-}" = 1 ]; then
     echo "sandbox: WARNING: SBX_ALLOW_UNISOLATED=1, running without a passing isolation self-test" >&2
     return 0
@@ -209,6 +211,7 @@ sbx_selftest_gate() {
     [ -f "$s.ok" ] && return 0
   fi
   [ -f "$s.fail" ] && grep '^FAIL ' "$s.fail" >&2
+  echo "sandbox: rerun the test: sbx-selftest" >&2
   echo "sandbox: isolation self-test failed for this image; rebuild, or set SBX_ALLOW_UNISOLATED=1 to run anyway" >&2
   exit 3
 }

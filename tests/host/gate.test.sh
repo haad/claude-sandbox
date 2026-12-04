@@ -18,8 +18,8 @@ case "\$1 \${2:-}" in
   "image ls"|"image list")
     printf '%-46s%-18s%s\n' NAME TAG DIGEST alpine 3.20 d9e853e87e55 claude-sandbox latest $DIGEST;;
   run\ *) printf '%s\n' "\$*" >> "$base/runs"
-          # inner-fails: the selftest prints a FAIL line with an escape sequence and fails
-          [ -e "$base/inner-fails" ] && { printf 'PASS version: v\nFAIL flags: fixture: \033[31mred\n'; exit 1; }
+          # inner-rc: the selftest run prints inner-out and exits with inner-rc
+          case "\$*" in *sbx-selftest-inner*) [ -e "$base/inner-rc" ] && { cat "$base/inner-out"; exit \$(cat "$base/inner-rc"); };; esac
           exit 0;;
   *) echo "stub container: unexpected \$*" >&2; exit 99;;
 esac
@@ -28,7 +28,8 @@ chmod +x "$base/stub/container"
 
 state="$base/home/.claude-sandbox/state"
 src="$base/clones/a/repo"
-reset() { rm -rf "$state" "$base/runs"; mkdir -p "$state"; : > "$base/runs"; }
+reset() { rm -rf "$state" "$base/runs" "$base/inner-rc" "$base/inner-out"; mkdir -p "$state"; : > "$base/runs"; }
+inner() { printf "$2" > "$base/inner-out"; echo "$1" > "$base/inner-rc"; } # rc printf-format
 run_sbx() { # args... -> exit code in $code, stderr in $base/err
   code=0
   env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$base/sbx" SANDBOX_ANTHROPIC_KEY=dummy \
@@ -73,19 +74,63 @@ run_sbx "$root/bin/sbx-run" "$src"
 [ "$(wc -l < "$base/runs" | tr -d ' ')" -eq 2 ] || fail "(d) want selftest then session, got: $(cat "$base/runs")"
 tail -n 1 "$base/runs" | grep -q sbx-selftest-inner && fail "(d) last run is the selftest, session did not start"
 
-# (e) sbx-run <dir> bash with a .fail stamp -> not gated
+# (e) sbx-run <dir> bash with a .fail stamp -> not gated; bash -c x is gated
 reset; echo "FAIL flags: x" > "$state/selftest-$DIGEST.fail"
 run_sbx "$root/bin/sbx-run" "$src" bash
 [ $code -eq 0 ] || fail "(e) exit $code: $(cat "$base/err")"
 [ "$(wc -l < "$base/runs" | tr -d ' ')" -eq 1 ] || fail "(e) bash not run: $(cat "$base/runs")"
+: > "$base/runs"
+run_sbx "$root/bin/sbx-run" "$src" bash -c x
+[ $code -eq 3 ] || fail "(e) bash -c x: exit $code, want 3"
+[ ! -s "$base/runs" ] || fail "(e) bash -c x ran: $(cat "$base/runs")"
 
-# (f) sbx-selftest: a failing inner run replaces an old .ok for this digest with .fail
+# (e2) claude args always go through sbx-claude
 reset; echo "PASS flags: x" > "$state/selftest-$DIGEST.ok"
-touch "$base/inner-fails"
+run_sbx "$root/bin/sbx-run" "$src" claude -p x
+tail -n 1 "$base/runs" | grep -q ' claude-sandbox sbx-claude -p x$' || fail "(e2) claude not rewritten: $(tail -n 1 "$base/runs")"
+run_sbx "$root/bin/sbx-run" "$src" -p x
+tail -n 1 "$base/runs" | grep -q ' claude-sandbox sbx-claude -p x$' || fail "(e2) sbx-claude not prepended: $(tail -n 1 "$base/runs")"
+run_sbx "$root/bin/sbx-run" "$src" --resume
+tail -n 1 "$base/runs" | grep -q ' claude-sandbox sbx-claude --resume$' || fail "(e2) --resume: $(tail -n 1 "$base/runs")"
+
+# (f) sbx-selftest: an isolation failure (inner exit 10) replaces an old .ok with .fail,
+# sanitised; the gate then prints it, the rerun hint and the required sentence
+reset; echo "PASS flags: x" > "$state/selftest-$DIGEST.ok"
+inner 10 'PASS version: v\nFAIL flags: fixture: \033[31mred\n'
 run_sbx "$root/bin/sbx-selftest"
 [ $code -ne 0 ] || fail "(f) sbx-selftest exited 0 on a failing inner run"
 [ ! -e "$state/selftest-$DIGEST.ok" ] || fail "(f) stale .ok stamp kept"
 grep -q '^FAIL flags: fixture: \[31mred$' "$state/selftest-$DIGEST.fail" 2>/dev/null || fail "(f) .fail stamp missing or unsanitised: $(od -c "$state/selftest-$DIGEST.fail" 2>&1 | head -5)"
 if od -c "$base/out" | grep -q '033'; then fail "(f) ESC reached the terminal"; fi
+run_sbx "$root/bin/sbx-run" "$src"
+[ $code -eq 3 ] || fail "(f) gate exit $code, want 3"
+grep -qx 'sandbox: rerun the test: sbx-selftest' "$base/err" || fail "(f) no rerun hint: $(cat "$base/err")"
+grep -qx 'sandbox: isolation self-test failed for this image; rebuild, or set SBX_ALLOW_UNISOLATED=1 to run anyway' "$base/err" || fail "(f) required sentence missing"
+
+# (g) infrastructure failure (any other exit, e.g. a claude call failed): no stamp, old .ok
+# removed, non-zero; the gate retries next time and exits 3 meanwhile
+reset; echo "PASS flags: x" > "$state/selftest-$DIGEST.ok"
+inner 2 'PASS version: v\nFAIL flags: fixture: claude call failed (exit 1)\n'
+run_sbx "$root/bin/sbx-selftest"
+[ $code -ne 0 ] || fail "(g) sbx-selftest exited 0 on an inconclusive run"
+[ -z "$(ls "$state" | grep "^selftest-$DIGEST\.")" ] || fail "(g) stamp written: $(ls "$state")"
+grep -q 'FAIL flags: fixture: claude call failed' "$base/out" || fail "(g) FAIL line not printed"
+: > "$base/runs"
+run_sbx "$root/bin/sbx-run" "$src"
+[ $code -eq 3 ] || fail "(g) gate exit $code, want 3"
+[ "$(runs_with sbx-selftest-inner)" -eq 1 ] || fail "(g) gate did not retry the selftest"
+grep -qx 'sandbox: rerun the test: sbx-selftest' "$base/err" || fail "(g) no rerun hint"
+rm -f "$base/inner-rc"; : > "$base/runs"
+run_sbx "$root/bin/sbx-run" "$src"
+[ $code -eq 0 ] && [ -f "$state/selftest-$DIGEST.ok" ] || fail "(g) retry after recovery: exit $code, stamps: $(ls "$state")"
+
+# (h) a multibyte character cut at the 300-byte limit leaves no raw 0x9B (C1 CSI)
+reset
+long="FAIL flags: $(printf 'a%.0s' $(seq 286))"   # 298 bytes, then U+26C0 = e2 9b 80
+inner 10 "$long\xe2\x9b\x80tail\n"
+run_sbx "$root/bin/sbx-selftest"
+if od -An -tx1 "$base/out" | grep -q '9b'; then fail "(h) 0x9b printed"; fi
+if od -An -tx1 "$state/selftest-$DIGEST.fail" | grep -q '9b'; then fail "(h) 0x9b stored"; fi
+grep -q '^FAIL flags: aaa' "$state/selftest-$DIGEST.fail" || fail "(h) line lost"
 
 exit $rc

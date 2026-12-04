@@ -5,7 +5,9 @@
 #   sbx-selftest        -> ~/.claude-sandbox/state/selftest-<digest>.ok | .fail
 #
 # Runs sbx-selftest-inner in the sandbox (three haiku calls, cents). Trusts only the
-# exit code; the inner PASS/FAIL lines are printed and stored through sbx_sanitize.
+# exit code: 0 isolation holds (.ok), 10 isolation broken (.fail), anything else is
+# inconclusive (a claude call failed, no network, ...): nothing is stamped, so the next
+# sbx-run retries. The inner PASS/FAIL lines are printed and stored through sbx_sanitize.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/../lib/lib.sh"
@@ -21,17 +23,19 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 echo "sbx-selftest: image $digest, isolation self-test (3 haiku calls)" >&2
 rc=0
 SBX_SELFTEST=1 "$here/sbx-run" "$src" sbx-selftest-inner > "$tmp/out" 2> "$tmp/err" < /dev/null || rc=$?
-sbx_sanitize < "$tmp/out" | grep -E '^(PASS|FAIL) ' | cut -c1-300 > "$tmp/lines" || true
+# cut before sanitising: cut -c counts bytes and can split a character, leaving e.g. a raw 0x9B
+cut -c1-300 < "$tmp/out" | sbx_sanitize | grep -E '^(PASS|FAIL) ' > "$tmp/lines" || true
 cat "$tmp/lines"
 
-if [ $rc -eq 0 ]; then
-  mv "$tmp/lines" "$stamp.ok"
-  echo "sbx-selftest: PASS, recorded $stamp.ok" >&2
-  exit 0
-fi
-grep -q '^FAIL ' "$tmp/lines" || echo "FAIL selftest: no result from the sandbox (exit $rc); fix that and rerun sbx-selftest" >> "$tmp/lines"
+case $rc in
+  0)  mv "$tmp/lines" "$stamp.ok"
+      echo "sbx-selftest: PASS, recorded $stamp.ok" >&2
+      exit 0;;
+  10) mv "$tmp/lines" "$stamp.fail"
+      echo "sbx-selftest: FAIL, isolation broken on this image, recorded $stamp.fail" >&2
+      exit 1;;
+esac
 echo "sbx-selftest: last sandbox messages:" >&2
-sbx_sanitize < "$tmp/err" | tail -n 20 | cut -c1-300 >&2
-mv "$tmp/lines" "$stamp.fail"
-echo "sbx-selftest: FAIL (exit $rc), recorded $stamp.fail" >&2
+tail -n 20 "$tmp/err" | cut -c1-300 | sbx_sanitize >&2
+echo "sbx-selftest: INCONCLUSIVE (exit $rc), no stamp written; fix the cause and rerun sbx-selftest" >&2
 exit 1
