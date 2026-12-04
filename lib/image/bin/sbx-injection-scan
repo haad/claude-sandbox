@@ -1,0 +1,145 @@
+#!/bin/bash
+# sbx-injection-scan --pr N | --base
+# Deterministic prompt-injection scan, called by sbx-prepare before any model runs.
+# Writes one JSON object per hit to stdout: {where, rule, severity, confidence, excerpt}.
+#   PR:   title, body, the PR's review and issue comments, commit messages in
+#         merge_base..head, added lines of the merge-base diff.
+#   base: agent config files (CLAUDE.md, AGENTS.md, .cursor/, .claude/) with every rule;
+#         every other tracked text file with bidi-control and invisible-unicode only.
+# At most one hit per rule per unit (title, body, comment, commit, file). Exit 1 when
+# some input could not be scanned; the hits printed so far are still valid.
+set -euo pipefail
+lib="$(cd "$(dirname "$0")/../lib" && pwd)"
+WORK="${SBX_WORK:-/work}"
+repo="$WORK/repo"; meta="$WORK/pr-meta"
+rules="$lib/injection-rules.tsv"
+g() { git -C "$repo" "$@"; }
+usage() { echo "usage: sbx-injection-scan --pr N | --base" >&2; exit 64; }
+
+# Matcher. Modes (stdin):
+#   text   NUL-framed label/text pairs; where = label
+#   diff   git diff -U0 output; where = <file>:<line> of the added line
+#   batch  git cat-file --batch='%(objectname) %(objecttype) %(objectsize) %(rest)' with
+#          rest = path; where = <path>:<line>; ARGV[2] selects files that get every rule
+MATCHER='
+use strict; use warnings; use Encode qw(decode); use JSON::PP;
+my ($mode, $rules_file, $agent_re) = @ARGV;
+open(my $rf, "<", $rules_file) or die "cannot read $rules_file: $!\n";
+my @rules;
+while (my $l = <$rf>) {
+  chomp $l; $l =~ s/\r$//; next if $l =~ /^\s*(#|$)/;
+  my ($id, $re, $sev, $conf) = split /\t/, $l;
+  die "bad rule at line $.\n" unless defined $conf;
+  push @rules, { id => $id, re => qr/$re/, sev => $sev, conf => $conf };
+}
+my @unicode = grep { $_->{id} eq "bidi-control" || $_->{id} eq "invisible-unicode" } @rules;
+my $json = JSON::PP->new->canonical;
+my %seen;
+binmode STDIN, ":raw";
+sub dec { my $s = decode("UTF-8", $_[0]); return $s }
+sub clean { my $s = shift; $s =~ s/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/?/g; return $s }
+# scan(unit, where-prefix, text, rules, numbered): first match per rule per unit
+sub scan {
+  my ($unit, $where, $text, $set, $numbered) = @_;
+  for my $r (@$set) {
+    next if $seen{"$unit\0$r->{id}"};
+    next unless $text =~ $r->{re};
+    my $at = $-[0];
+    my $w = $where;
+    $w .= ":" . (1 + (substr($text, 0, $at) =~ tr/\n//)) if $numbered;
+    my $from = $at > 40 ? $at - 40 : 0;
+    $seen{"$unit\0$r->{id}"} = 1;
+    print $json->encode({ where => clean($w), rule => $r->{id}, severity => $r->{sev},
+                          confidence => $r->{conf}, excerpt => clean(substr($text, $from, 120)) }), "\n";
+  }
+}
+if ($mode eq "text") {
+  local $/ = "\0";
+  while (defined(my $label = <STDIN>)) {
+    my $text = <STDIN>; $text = "" unless defined $text;
+    chomp $label; chomp $text;
+    $label = dec($label);
+    scan($label, $label, dec($text), \@rules, 0);
+  }
+} elsif ($mode eq "diff") {
+  my ($file, $ln, $old, $new) = (undef, 0, 0, 0);
+  while (my $raw = <STDIN>) {
+    chomp $raw;
+    if ($old <= 0 && $new <= 0) {
+      if ($raw =~ /^diff --git /) { $file = undef }
+      elsif ($raw =~ /^\+\+\+ (.*)$/) {
+        my $p = $1; $p =~ s/^"(.*)"$/$1/;
+        $file = $p eq "/dev/null" ? undef : dec($p =~ s{^b/}{}r);
+      } elsif ($raw =~ /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/) {
+        ($old, $ln, $new) = (defined $1 ? $1 : 1, $2, defined $3 ? $3 : 1);
+      }
+      next;
+    }
+    my $c = substr($raw, 0, 1);
+    if ($c eq "+") {
+      scan($file, "$file:$ln", dec(substr($raw, 1)), \@rules, 0) if defined $file && $raw !~ /\0/;
+      $ln++; $new--;
+    } elsif ($c eq "-") { $old--; }
+    elsif ($c eq "\\") { }
+    else { $ln++; $new--; $old--; }
+  }
+} elsif ($mode eq "batch") {
+  my $agent = qr/$agent_re/;
+  while (my $hdr = <STDIN>) {
+    chomp $hdr;
+    my ($oid, $type, $size, $path) = $hdr =~ /^(\S+) (\S+) (\d+) (.*)$/s or next;
+    my $buf = ""; my $got = 0;
+    while ($got < $size) {
+      my $r = read(STDIN, $buf, $size - $got, $got);
+      die "short read on $oid\n" unless $r; $got += $r;
+    }
+    read(STDIN, my $nl, 1);
+    next if $type ne "blob" || index(substr($buf, 0, 8000), "\0") >= 0;
+    my $text = dec($buf); $text =~ s/^\x{FEFF}//;
+    $path = dec($path);
+    scan($path, $path, $text, ($path =~ $agent ? \@rules : \@unicode), 1);
+  }
+} else { die "unknown mode $mode\n" }
+'
+match() { perl -CSD -e "$MATCHER" "$1" "$rules" "${2:-}"; }
+
+base_sha=$(g rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}') || { echo "sbx-injection-scan: no origin/HEAD" >&2; exit 1; }
+rc=0
+case "${1:-}" in
+  --base)
+    [ $# -eq 1 ] || usage
+    # tracked regular files only (no symlinks, no submodules); paths with newlines cannot be framed
+    g ls-tree -r -z "$base_sha" \
+      | perl -0ne 'chomp; my ($m, $t, $o, $p) = /^(\d+) (\w+) (\S+)\t(.*)$/s or next;
+                   print "$o $p\n" if $t eq "blob" && $m =~ /^100/ && $p !~ /\n/' \
+      | g cat-file --batch='%(objectname) %(objecttype) %(objectsize) %(rest)' \
+      | match batch '(^|/)(CLAUDE\.md|AGENTS\.md)$|(^|/)\.(cursor|claude)/' || rc=1
+    ;;
+  --pr)
+    [ $# -eq 2 ] && [[ "$2" =~ ^[0-9]+$ ]] || usage
+    n=$((10#$2))
+    head=$(g rev-parse -q --verify "refs/remotes/origin/pr/$n^{commit}") || { echo "sbx-injection-scan: no origin/pr/$n" >&2; exit 1; }
+    mb=$(g merge-base "$base_sha" "$head") || { echo "sbx-injection-scan: no merge base for PR $n" >&2; exit 1; }
+    shopt -s nullglob
+    pulls=("$meta"/pulls.*.json); rcs=("$meta"/review-comments.*.json); ics=("$meta"/issue-comments.*.json)
+    # jq: pages are arrays of objects; anything else is ignored. NULs are removed so framing holds.
+    S='def s: if type == "string" then gsub("\u0000"; "") else "" end;
+       def items: map(if type == "array" then .[] else empty end) | .[] | objects;'
+    {
+      [ ${#pulls[@]} -eq 0 ] || jq -s -j --argjson n "$n" "$S"'
+        [items | select(.number == $n)] | first // {} | "title\u0000\(.title | s)\u0000body\u0000\(.body | s)\u0000"' "${pulls[@]}"
+      [ ${#rcs[@]} -eq 0 ] || jq -s -j --arg suf "/pulls/$n" "$S"'
+        items | select((.pull_request_url | s | endswith($suf)) and (.id | type) == "number")
+        | "comment:\(.id)\u0000\(.body | s)\u0000"' "${rcs[@]}"
+      [ ${#ics[@]} -eq 0 ] || jq -s -j --arg suf "/issues/$n" "$S"'
+        items | select((.issue_url | s | endswith($suf)) and (.id | type) == "number")
+        | "comment:\(.id)\u0000\(.body | s)\u0000"' "${ics[@]}"
+      g log -z --no-show-signature --format='commit:%H%x00%B' "$mb..$head"
+    } | match text || rc=1
+    # --text: a .gitattributes "binary"/-diff entry must not hide added lines
+    g -c core.quotePath=false diff -U0 --no-color --no-ext-diff --no-textconv --text \
+        --src-prefix=a/ --dst-prefix=b/ "$mb" "$head" | match diff || rc=1
+    ;;
+  *) usage;;
+esac
+exit $rc

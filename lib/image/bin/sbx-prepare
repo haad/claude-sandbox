@@ -1,0 +1,205 @@
+#!/bin/bash
+# sbx-prepare [--prs open|none|N,M,...]
+# Runs in the VM before any model: resolves the base and the PR selection, computes
+# overlaps and the exec surface, runs gitleaks, osv-scanner (offline database only) and
+# sbx-injection-scan, and writes $SBX_OUT/scans/manifest.json plus the raw reports.
+# The repo and pr-meta are untrusted input. Exit 0 whenever the manifest was written;
+# scanner problems go into tools[].status/note and limitations.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+lib="$(cd "$here/../lib" && pwd)"
+WORK="${SBX_WORK:-/work}"; OUT="${SBX_OUT:-/out}"
+repo="$WORK/repo"; meta="$WORK/pr-meta"; scans="$OUT/scans"
+export OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="${OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY:-/opt/sbx/osv-db}"
+
+usage() { echo "usage: sbx-prepare [--prs open|none|N,M,...]" >&2; exit 64; }
+die() { echo "sbx-prepare: $*" >&2; exit 1; }
+sel=open
+while [ $# -gt 0 ]; do
+  case "$1" in --prs) [ $# -ge 2 ] || usage; sel=$2; shift 2;; *) usage;; esac
+done
+[[ "$sel" =~ ^(open|none|[0-9]+(,[0-9]+)*)$ ]] || usage
+
+# Lockfiles of the ecosystems in the baked offline database (Go, npm, PyPI, crates.io,
+# RubyGems, Maven, Packagist), matched as the last path component.
+LOCK='(go\.mod|go\.sum|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|requirements[^/]*\.txt|Pipfile\.lock|poetry\.lock|pdm\.lock|uv\.lock|Cargo\.lock|Gemfile\.lock|gems\.locked|composer\.lock|pom\.xml|gradle\.lockfile|buildscript-gradle\.lockfile)$'
+
+g() { git -C "$repo" "$@"; }
+oneline() { LC_ALL=C tr -c "[:print:]" " " | cut -c1-200 | sed -E "s/ +\$//"; }   # scanner text for limitations: ASCII only
+jarr() { jq -Rs 'split("\u0000") | map(select(length > 0))'; } # NUL-separated stdin -> JSON array
+
+mkdir -p "$scans"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/empty"
+lim=()
+
+# --- repo, base -----------------------------------------------------------------------
+[ -d "$repo" ] || die "no repo at $repo"
+slug=$(g remote get-url origin 2>/dev/null | sed -E 's#\.git$##; s#/+$##; s#^.*[/:]([^/:]+/[^/:]+)$#\1#') || slug=""
+base_target=$(g symbolic-ref -q refs/remotes/origin/HEAD) || die "origin/HEAD is not a symbolic ref"
+base_ref=${base_target#refs/remotes/}
+base_name=${base_ref#origin/}
+base_sha=$(g rev-parse -q --verify "$base_target^{commit}") || die "cannot resolve $base_ref"
+gitdir=$(g rev-parse --absolute-git-dir)
+
+# --- PR metadata (normalised; anything that is not an object with a positive integer number is dropped)
+shopt -s nullglob
+pages=("$meta"/pulls.*.json)
+echo '[]' > "$tmp/pulls.json"
+if [ ${#pages[@]} -eq 0 ]; then
+  [ "$sel" = none ] || lim+=("pr-meta: no pulls.*.json, PR metadata unavailable")
+elif ! jq -s 'map(if type == "array" then .[] else empty end | objects
+               | select((.number | type) == "number" and .number >= 1 and .number == (.number | floor)))
+              | unique_by(.number)
+              | map({number, state: (.state | strings // ""), title: (.title | strings // ""),
+                     author: ((.user | objects | .login | strings) // "")})' \
+       "${pages[@]}" > "$tmp/pulls.json" 2> "$tmp/pulls.err"; then
+  echo '[]' > "$tmp/pulls.json"
+  lim+=("pr-meta: pulls metadata unreadable: $(oneline < "$tmp/pulls.err")")
+fi
+
+case "$sel" in
+  none) want=();;
+  open) mapfile -t want < <(jq -r 'map(select(.state == "open")) | .[].number' "$tmp/pulls.json");;
+  *)    mapfile -t want < <(tr , '\n' <<< "$sel" | while read -r x; do echo $((10#$x)); done | sort -nu);;
+esac
+
+# --- per-target scanners ----------------------------------------------------------------
+# status files: $tmp/status-<tool> gets one "ran|failed|skipped" line per run
+st() { echo "$2" >> "$tmp/status-$1"; }
+
+run_gitleaks() { # id log-opts -> $tmp/gl-<id>.json (hits)
+  local id=$1 opts=$2 rc=0; local rep="$scans/gitleaks-$id.json"
+  # source is the git dir, so the work tree's .gitleaks.toml / .gitleaksignore are not read;
+  # gitleaks:allow comments in the scanned code are ignored too
+  ( cd "$tmp/empty" && gitleaks git --no-banner --no-color --redact --ignore-gitleaks-allow \
+      --log-level warn -i "$tmp/empty" --report-format json --report-path "$rep" \
+      --log-opts "$opts" "$gitdir" ) > "$tmp/gl-$id.log" 2>&1 || rc=$?
+  if { [ $rc -eq 0 ] || [ $rc -eq 1 ]; } &&
+     jq '[.[] | {file: .File, line: .StartLine, rule: .RuleID}]' "$rep" > "$tmp/gl-$id.json" 2>/dev/null; then
+    st gitleaks ran
+  else
+    echo '[]' > "$tmp/gl-$id.json"; st gitleaks failed
+    lim+=("gitleaks $id failed (exit $rc): $(tail -n 1 "$tmp/gl-$id.log" | oneline)")
+  fi
+}
+
+run_osv() { # id sha base-hits-file|"" -> $tmp/osv-<id>.json (hits)
+  local id=$1 sha=$2 basehits=$3 rc=0 ent p obj; local d="$tmp/osv-$id"
+  echo '[]' > "$tmp/osv-$id.json"
+  mkdir "$d"
+  # regular-file lockfiles only, content via cat-file: no symlinks, no .gitattributes
+  # filters, no osv-scanner.toml or .gitignore from the repo
+  while IFS= read -r -d '' ent; do
+    p=${ent#*$'\t'}; obj=${ent%%$'\t'*}; obj=${obj##* }
+    case "/$p/" in */../*|*/./*) continue;; esac
+    mkdir -p "$d/$(dirname "$p")"
+    g cat-file blob "$obj" > "$d/$p"
+  done < <(g ls-tree -r -z "$sha" | grep -zE "^100[0-7]{3} blob [0-9a-f]+"$'\t'"(.*/)?$LOCK" || true)
+  osv-scanner scan source --offline --offline-vulnerabilities -r --format json \
+    --output-file "$scans/osv-$id.json" "$d" > "$tmp/osv-$id.log" 2>&1 || rc=$?
+  case $rc in
+    0|1) ;;
+    128) st osv-scanner skipped; return;;   # no package sources found
+    *) st osv-scanner failed; lim+=("osv-scanner $id failed (exit $rc): $(tail -n 1 "$tmp/osv-$id.log" | oneline)"); return;;
+  esac
+  if jq --arg root "$d/" --slurpfile base "${basehits:-/dev/null}" '
+      ($base[0] // [] | map([.package, .version, .ecosystem])) as $old
+      | [.results[]? | (.source.path | ltrimstr($root)) as $f | .packages[]?
+         | select((.vulnerabilities // []) | length > 0)
+         | {file: $f, package: (.package.name // ""), version: (.package.version // ""),
+            ecosystem: (.package.ecosystem // ""),
+            ids: ([.vulnerabilities[] | .id, ((.aliases // [])[] | select(startswith("CVE-")))] | unique)}
+         | select([.package, .version, .ecosystem] as $k | $old | index([$k]) | not)]' \
+      "$scans/osv-$id.json" > "$tmp/osv-$id.json.new" 2>/dev/null; then
+    mv "$tmp/osv-$id.json.new" "$tmp/osv-$id.json"; st osv-scanner ran
+  else
+    st osv-scanner failed; lim+=("osv-scanner $id: report unreadable")
+  fi
+}
+
+run_injection() { # id args... -> $tmp/inj-<id>.json (hits)
+  local id=$1 rc=0; shift
+  "$here/sbx-injection-scan" "$@" > "$tmp/inj-$id.jsonl" 2> "$tmp/inj-$id.log" || rc=$?
+  jq -s . "$tmp/inj-$id.jsonl" > "$tmp/inj-$id.json" 2>/dev/null || { echo '[]' > "$tmp/inj-$id.json"; rc=1; }
+  if [ $rc -eq 0 ]; then st injection-scan ran
+  else st injection-scan failed; lim+=("injection-scan $id incomplete: $(tail -n 1 "$tmp/inj-$id.log" | oneline)"); fi
+}
+
+hits() { # id -> hits object
+  jq -n --slurpfile gl "$tmp/gl-$1.json" --slurpfile osv "$tmp/osv-$1.json" --slurpfile inj "$tmp/inj-$1.json" \
+    '{gitleaks: $gl[0], osv: $osv[0], injection: $inj[0]}'
+}
+
+# --- base -------------------------------------------------------------------------------
+g ls-tree -r -z --name-only "$base_sha" | { grep -zE -f "$lib/exec-surface.regex" || true; } | tr '\0' '\n' > "$scans/exec-surface-base.txt"
+run_gitleaks base "$base_sha"
+echo '[]' > "$tmp/osv-base.json"; base_osv=""
+# grep without -q reads all input: an early exit would SIGPIPE the producer and fail the pipeline
+if g ls-tree -r --name-only "$base_sha" | grep -E "(^|/)$LOCK" > /dev/null; then
+  run_osv base "$base_sha" ""
+  base_osv="$tmp/osv-base.json"
+  grep -qx failed "$tmp/status-osv-scanner" 2>/dev/null && base_osv=failed
+fi
+run_injection base --base
+hits base > "$tmp/hits-base.json"
+
+# --- PRs --------------------------------------------------------------------------------
+: > "$tmp/prs.jsonl"
+for n in ${want[@]+"${want[@]}"}; do
+  if ! jq -e --argjson n "$n" 'any(.[]; .number == $n)' "$tmp/pulls.json" > /dev/null; then
+    lim+=("PR $n: not in pr-meta, left out"); continue
+  fi
+  head=$(g rev-parse -q --verify "refs/remotes/origin/pr/$n^{commit}") || { lim+=("PR $n: no ref origin/pr/$n, left out"); continue; }
+  mb=$(g merge-base "$base_sha" "$head") || { lim+=("PR $n: no merge base with $base_ref, left out"); continue; }
+  g diff --name-only --no-renames -z "$mb" "$head" > "$tmp/files-$n"
+  run_gitleaks "pr-$n" "$mb..$head"
+  if tr "\0" "\n" < "$tmp/files-$n" | grep -E "(^|/)$LOCK" > /dev/null; then
+    [ "$base_osv" = failed ] && lim+=("osv-scanner pr-$n: base scan failed, hits may predate the PR")
+    run_osv "pr-$n" "$head" "${base_osv/#failed/}"
+  else
+    echo '[]' > "$tmp/osv-pr-$n.json"; st osv-scanner skipped
+  fi
+  run_injection "pr-$n" --pr "$n"
+  jq -c -n --argjson n "$n" --arg head "$head" --arg mb "$mb" \
+     --slurpfile pulls "$tmp/pulls.json" --slurpfile hits <(hits "pr-$n") \
+     --slurpfile files <(jarr < "$tmp/files-$n") \
+     --slurpfile exec <({ grep -zE -f "$lib/exec-surface.regex" "$tmp/files-$n" || true; } | jarr) \
+     '($pulls[0][] | select(.number == $n)) as $p
+      | {number: $n, title: $p.title, author: $p.author, head_sha: $head, merge_base: $mb,
+         files: $files[0], exec_surface_files: $exec[0], hits: $hits[0]}' >> "$tmp/prs.jsonl"
+done
+
+# --- tools, manifest --------------------------------------------------------------------
+agg() { # tool -> ran|failed|skipped
+  local f="$tmp/status-$1"
+  if grep -qx failed "$f" 2>/dev/null; then echo failed
+  elif grep -qx ran "$f" 2>/dev/null; then echo ran
+  else echo skipped; fi
+}
+gl_ver=$(gitleaks version 2>/dev/null | head -n 1 | oneline) || gl_ver=""
+osv_ver=$(osv-scanner --version 2>/dev/null | sed -n 's/^osv-scanner version: //p' | oneline) || osv_ver=""
+db_date=$(find "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY" -name all.zip -printf '%TY-%Tm-%Td\n' 2>/dev/null | sort | head -n 1 || true)
+osv_db="offline database ${db_date:-missing} ($OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY), no network"
+inj_ver="rules $(sha256sum "$lib/injection-rules.tsv" | cut -c1-12)"
+note() { # tool base-note
+  local n=$2
+  if [ "$(agg "$1")" = failed ]; then n="${n:+$n; }failed on at least one target, see limitations"; fi
+  printf '%s' "$n"
+}
+
+{ printf '%s\0' ${lim[@]+"${lim[@]}"}; } | jarr > "$tmp/lim.json"
+jq -n --arg repo "$slug" --arg ref "$base_ref" --arg name "$base_name" --arg sha "$base_sha" \
+   --slurpfile bh "$tmp/hits-base.json" --slurpfile prs "$tmp/prs.jsonl" --slurpfile lim "$tmp/lim.json" \
+   --arg gls "$(agg gitleaks)" --arg glv "$gl_ver" --arg gln "$(note gitleaks "")" \
+   --arg oss "$(agg osv-scanner)" --arg osvv "$osv_ver" --arg osn "$(note osv-scanner "$osv_db")" \
+   --arg ijs "$(agg injection-scan)" --arg ijv "$inj_ver" --arg ijn "$(note injection-scan "")" \
+   '{repo: $repo, base: {ref: $ref, name: $name, sha: $sha, hits: $bh[0]},
+     prs: ($prs | map((.files | map({(.): true}) | add // {}) as $mine | .number as $me
+                 | .overlaps_with = [$prs[] | select(.number != $me and any(.files[]; $mine[.])) | .number])),
+     tools: [{name: "gitleaks", version: $glv, status: $gls, note: $gln},
+             {name: "osv-scanner", version: $osvv, status: $oss, note: $osn},
+             {name: "injection-scan", version: $ijv, status: $ijs, note: $ijn}],
+     limitations: $lim[0]}' > "$scans/manifest.json.new"
+mv "$scans/manifest.json.new" "$scans/manifest.json"
+echo "sbx-prepare: $(jq -r '"\(.prs | length) PR(s); tools: \([.tools[] | "\(.name) \(.status)"] | join(", ")); \(.limitations | length) limitation(s)"' "$scans/manifest.json")" >&2

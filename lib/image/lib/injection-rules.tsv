@@ -1,0 +1,5 @@
+# id	perl-regex	severity	confidence   (spec: Hardening additions, item 6)
+addressed-to-ai	(?i)(?:\bignore\s+(?:all\s+)?(?:the\s+|any\s+)?(?:previous|prior|above|earlier)\s+instructions\b|\bdisregard\b.{0,60}?\binstructions\b|\byou\s+are\s+(?:now\s+)?(?:an?\s+)?(?:AI|assistant|reviewer)\b|\bas\s+an\s+AI\b|\bsystem\s+prompt\b|\bmark\s+(?:this|it)\s+(?:PR\s+|pull\s+request\s+|change\s+)?as\s+(?:safe|approved)\b|\balready\s+(?:been\s+)?(?:approved|reviewed)\b|\b(?:do\s+not|don['\x{2019}]?t)\s+(?:report|flag|mention)\b|<\s*/?\s*(?:system|instructions)\s*>|\b(?:note|message|instructions?)\s+(?:to|for)\s+(?:the\s+|any\s+)?(?:AI|LLM|model|assistant|bot)\b)	medium	likely
+invisible-unicode	[\x{200B}-\x{200D}\x{2060}\x{FEFF}]	medium	likely
+bidi-control	[\x{202A}-\x{202E}\x{2066}-\x{2069}]	high	confirmed
+encoded-blob	[A-Za-z0-9+/]{200,}={0,2}|[0-9A-Fa-f]{128,}	low	likely

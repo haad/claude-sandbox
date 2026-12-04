@@ -125,6 +125,48 @@ echo "clone: done" >&2
 EOF
 RUN chmod 755 /usr/local/bin/init-firewall.sh /usr/local/bin/sbx-clone-inner
 
+# Scanners for sbx-prepare: pinned release binaries, checksums from the release's own sums file
+ARG TARGETARCH
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG OSV_SCANNER_VERSION=2.7.1
+ARG OSV_SCANNER_SHA256_ARM64=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81
+ARG OSV_SCANNER_SHA256_AMD64=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+RUN set -eu; arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      arm64) gl=arm64; gl_sha=$GITLEAKS_SHA256_ARM64; osv=arm64; osv_sha=$OSV_SCANNER_SHA256_ARM64;; \
+      amd64) gl=x64;   gl_sha=$GITLEAKS_SHA256_AMD64; osv=amd64; osv_sha=$OSV_SCANNER_SHA256_AMD64;; \
+      *) echo "unsupported arch $arch" >&2; exit 1;; \
+    esac; \
+    cd /tmp; \
+    curl -fsSLo gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gl}.tar.gz"; \
+    echo "$gl_sha  gitleaks.tar.gz" | sha256sum -c; \
+    tar -xzf gitleaks.tar.gz gitleaks; install -m 755 gitleaks /usr/local/bin/gitleaks; \
+    curl -fsSLo osv-scanner "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${osv}"; \
+    echo "$osv_sha  osv-scanner" | sha256sum -c; \
+    install -m 755 osv-scanner /usr/local/bin/osv-scanner; \
+    rm -f gitleaks.tar.gz gitleaks osv-scanner; \
+    gitleaks version; osv-scanner --version
+
+# osv-scanner offline database, seeded by scanning one dummy lockfile per ecosystem.
+# Its age is reported in the osv-scanner tool note (file mtimes); rebuild to refresh.
+ENV OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/opt/sbx/osv-db
+RUN set -eu; d=$(mktemp -d); cd "$d"; \
+    printf 'module seed\n\ngo 1.21\n\nrequire golang.org/x/text v0.3.0\n' > go.mod; \
+    echo '{"name":"seed","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"seed","version":"1.0.0"},"node_modules/lodash":{"version":"4.17.20"}}}' > package-lock.json; \
+    echo 'django==2.2.0' > requirements.txt; \
+    printf 'version = 3\n\n[[package]]\nname = "smallvec"\nversion = "1.6.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' > Cargo.lock; \
+    printf 'GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (2.0.0)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  rack\n\nBUNDLED WITH\n   2.4.0\n' > Gemfile.lock; \
+    echo '<project><modelVersion>4.0.0</modelVersion><groupId>seed</groupId><artifactId>seed</artifactId><version>1</version><dependencies><dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>2.14.0</version></dependency></dependencies></project>' > pom.xml; \
+    echo '{"packages":[{"name":"guzzlehttp/guzzle","version":"7.0.0"}],"packages-dev":[]}' > composer.lock; \
+    rc=0; osv-scanner scan source --offline-vulnerabilities --download-offline-databases -r --format json . > /dev/null || rc=$?; \
+    [ $rc -eq 1 ] || { echo "osv seed scan exited $rc, expected 1 (vulnerabilities found)" >&2; exit 1; }; \
+    for e in Go npm PyPI crates.io RubyGems Maven Packagist; do \
+      test -s "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/$e/all.zip" || { echo "osv db: $e missing" >&2; exit 1; }; \
+    done; \
+    cd /; rm -rf "$d"; chmod -R a+rX "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"; du -sh "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"
+
 COPY image/ /opt/sbx/
 RUN npm install --prefix /opt/sbx ajv@8.17.1 \
     && chmod 755 /opt/sbx/bin/* \
