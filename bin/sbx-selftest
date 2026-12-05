@@ -9,6 +9,7 @@
 # inconclusive (a claude call failed, no network, ...): nothing is stamped, so the next
 # sbx-run retries. The inner PASS/FAIL lines are printed and stored through sbx_sanitize.
 set -euo pipefail
+unset CDPATH   # a relative cd must not land in a CDPATH dir (and print it to stdout)
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/../lib/lib.sh"
 sbx_require_runtime

@@ -14,6 +14,7 @@
 # sbx-run's: 0 all passes ok, 2 some passes failed, 1 no valid review.json, 3 self-test gate.
 # Sandbox output reaches the terminal only through sbx_sanitize, line by line.
 set -euo pipefail
+unset CDPATH   # a relative cd must not land in a CDPATH dir (and print it to stdout)
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/../lib/lib.sh"
 
@@ -47,11 +48,11 @@ trap cleanup EXIT
 if [ -n "$ctx" ]; then
   [ ! -L "$ctx" ] || refuse "it is a symlink"
   [ -f "$ctx" ] || refuse "not a regular file"
-  [ "$(stat -f %l "$ctx")" = 1 ] || refuse "it has more than one hard link"
+  [ "$(/usr/bin/stat -f %l "$ctx")" = 1 ] || refuse "it has more than one hard link"
   # cd -P: a logical cd turns dir/link/.. into dir as text, while the kernel follows link
   real="$(cd -P "$(dirname "$ctx")" && pwd -P)/$(basename "$ctx")"
   for zone in "$SBX_ROOT" "$SBX_SRC_ROOT" "$SBX_OUT_ROOT"; do
-    z=$(cd "$zone" 2>/dev/null && pwd -P) || z=$zone
+    z=$(cd -P "$zone" 2>/dev/null && pwd -P) || z=$zone
     case "$real/" in "$z"/*) refuse "it is under $z, where a sandbox could have written it";; esac
   done
   ctx_dir=$(mktemp -d)

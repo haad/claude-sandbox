@@ -10,6 +10,7 @@
 # Env: SBX_ROOT      default ~/sandbox (clone goes to $SBX_ROOT/src/<repo>)
 #      GITHUB_TOKEN  optional, raises API rate limit
 set -euo pipefail
+unset CDPATH   # a relative cd must not land in a CDPATH dir (and print it to stdout)
 . "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
 
 mode=ro

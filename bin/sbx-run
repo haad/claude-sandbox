@@ -26,6 +26,7 @@
 # Every command except a bare `bash` needs an .ok self-test stamp for the current
 # image (see sbx-selftest); without one it exits 3.
 set -euo pipefail
+unset CDPATH   # a relative cd must not land in a CDPATH dir (and print it to stdout)
 . "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
 
 SRC="${1:?usage: sbx-run <clone-dir> [-p ... | claude ... | bash | command ...]}"; shift || true
@@ -55,7 +56,7 @@ if [ -n "${SBX_CONTEXT_DIR:-}" ]; then
   case "$CTX_DIR" in *,*) ctxbad "the path contains a comma";; esac
   [ "$(ls -A "$CTX_DIR")" = context.md ] || ctxbad "it must hold exactly one entry, context.md"
   [ -f "$CTX_DIR/context.md" ] && [ ! -L "$CTX_DIR/context.md" ] || ctxbad "context.md is not a regular file"
-  [ "$(stat -f %l "$CTX_DIR/context.md")" = 1 ] || ctxbad "context.md has more than one hard link"
+  [ "$(/usr/bin/stat -f %l "$CTX_DIR/context.md")" = 1 ] || ctxbad "context.md has more than one hard link"
   [ "$(wc -c < "$CTX_DIR/context.md" | tr -d ' ')" -le 262144 ] || ctxbad "context.md is larger than 256 KiB"
 fi
 sbx_require_runtime

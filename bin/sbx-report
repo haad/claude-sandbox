@@ -8,6 +8,7 @@
 # terminal through sbx_sanitize, and review.json is never read here.
 # Env:   SBX_ROOT / SBX_OUT_ROOT   (default ~/sandbox, output in $SBX_ROOT/out)
 set -euo pipefail
+unset CDPATH   # a relative cd must not land in a CDPATH dir (and print it to stdout)
 . "$(cd "$(dirname "$0")/../lib" && pwd)/lib.sh"
 
 DIR="${1:-}"

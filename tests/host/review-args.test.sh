@@ -73,6 +73,16 @@ review "$clone" --context "$base/trusted/hard.md"
 [ $code -ne 0 ] && grep -q refusing "$base/err" || fail "hard link into SBX_ROOT: exit $code: $(cat "$base/err")"
 no_calls "hard link into SBX_ROOT"
 
+# CDPATH: a relative --context must be checked where it is read, not in a CDPATH dir
+mkdir -p "$base/trusted/notes" "$clone/notes"
+echo TRUSTED > "$base/trusted/notes/ctx.md"; echo ATTACKER > "$clone/notes/ctx.md"
+rm -f "$base/calls" "$base/ctx-seen"; code=0
+(cd "$clone" && env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SANDBOX_ANTHROPIC_KEY=dummy CDPATH="$base/trusted" \
+  "$root/bin/sbx-review" "$clone" --context notes/ctx.md) > /dev/null 2> "$base/err" < /dev/null || code=$?
+[ $code -ne 0 ] && grep -q refusing "$base/err" || fail "CDPATH relative context in SBX_SRC_ROOT: exit $code: $(cat "$base/err")"
+no_calls "CDPATH relative context"
+[ ! -e "$base/ctx-seen" ] || fail "CDPATH: context reached the VM: $(cat "$base/ctx-seen")"
+
 mkdir -p "$base/elsewhere-out"; echo x > "$base/elsewhere-out/ctx.md"
 code=0; env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SBX_OUT_ROOT="$base/elsewhere-out" \
   "$root/bin/sbx-review" "$clone" --context "$base/elsewhere-out/ctx.md" > /dev/null 2> "$base/err" < /dev/null || code=$?
@@ -131,7 +141,7 @@ grep -q SBX_ALLOW_UNISOLATED "$base/err" || fail "--force: no unisolated warning
 # --- sbx-run regression: an rw clone without SBX_FORCE_RO still runs rw ---------------
 mv "$state/selftest-$DIGEST.fail" "$state/selftest-$DIGEST.ok"
 (cd "$clone/repo" && git init -q .)
-rm -f "$base/calls"; code=0
+rm -f "$base/calls" "$base/ctx-seen"; code=0
 env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SANDBOX_ANTHROPIC_KEY=dummy \
   "$root/bin/sbx-run" "$clone" bash > /dev/null 2> "$base/err" < /dev/null || code=$?
 grep -q 'mode=rw' "$base/err" || fail "sbx-run rw regression: $(cat "$base/err")"
