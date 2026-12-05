@@ -60,6 +60,19 @@ review "$clone" --context "$base/trusted/zone/ctx.md"
 [ $code -ne 0 ] && grep -q refusing "$base/err" || fail "dir symlink into SBX_ROOT: exit $code: $(cat "$base/err")"
 no_calls "dir symlink into SBX_ROOT"
 
+# link/.. : a logical cd makes it the link's parent, the kernel goes through the link into
+# the zone (an rw sandbox writes under SBX_SRC_ROOT), so a planted file would be trusted
+mkdir -p "$clone/repo/sub"; echo ATTACKER > "$clone/repo/ctx.md"
+ln -s "$clone/repo/sub" "$base/trusted/link"
+review "$clone" --context "$base/trusted/link/../ctx.md"
+[ $code -ne 0 ] && grep -q refusing "$base/err" || fail "link/.. into SBX_SRC_ROOT: exit $code: $(cat "$base/err")"
+no_calls "link/.. into SBX_SRC_ROOT"
+
+ln "$sbx/ctx.md" "$base/trusted/hard.md"   # same inode as a file in the zone
+review "$clone" --context "$base/trusted/hard.md"
+[ $code -ne 0 ] && grep -q refusing "$base/err" || fail "hard link into SBX_ROOT: exit $code: $(cat "$base/err")"
+no_calls "hard link into SBX_ROOT"
+
 mkdir -p "$base/elsewhere-out"; echo x > "$base/elsewhere-out/ctx.md"
 code=0; env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SBX_OUT_ROOT="$base/elsewhere-out" \
   "$root/bin/sbx-review" "$clone" --context "$base/elsewhere-out/ctx.md" > /dev/null 2> "$base/err" < /dev/null || code=$?
@@ -126,5 +139,24 @@ code=0
 env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SANDBOX_ANTHROPIC_KEY=dummy SBX_FORCE_RO=1 \
   "$root/bin/sbx-run" "$clone" bash > /dev/null 2> "$base/err" < /dev/null || code=$?
 grep -q 'mode=ro' "$base/err" || fail "SBX_FORCE_RO=1 not honoured: $(cat "$base/err")"
+
+# --- sbx-run: SBX_CONTEXT_DIR only in sbx-review's shape, refused before any container call
+ctxrun() { # dir -> $code, $base/err
+  rm -f "$base/calls"; code=0
+  env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SANDBOX_ANTHROPIC_KEY=dummy SBX_FORCE_RO=1 SBX_CONTEXT_DIR="$1" \
+    "$root/bin/sbx-run" "$clone" bash > /dev/null 2> "$base/err" < /dev/null || code=$?
+}
+mkdir -p "$base/ctxdirs/extra" "$base/ctxdirs/good" "$base/ctxdirs/mdlink"
+echo n > "$base/ctxdirs/extra/context.md"; echo secret > "$base/ctxdirs/extra/id_ed25519"
+echo n > "$base/ctxdirs/good/context.md"
+ln -s "$base/ctxdirs/good" "$base/ctxdirs/dirlink"
+ln -s "$base/trusted/ctx.md" "$base/ctxdirs/mdlink/context.md"
+for d in extra dirlink mdlink; do
+  ctxrun "$base/ctxdirs/$d"
+  [ $code -eq 1 ] && grep -q 'refusing SBX_CONTEXT_DIR' "$base/err" || fail "SBX_CONTEXT_DIR $d: exit $code: $(cat "$base/err")"
+  no_calls "SBX_CONTEXT_DIR $d"
+done
+ctxrun "$base/ctxdirs/good"
+[ $code -eq 0 ] && grep -q "source=$base/ctxdirs/good,target=/context,readonly" "$base/calls" || fail "SBX_CONTEXT_DIR good: exit $code: $(cat "$base/err")"
 
 exit $rc

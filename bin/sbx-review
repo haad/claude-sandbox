@@ -47,14 +47,16 @@ trap cleanup EXIT
 if [ -n "$ctx" ]; then
   [ ! -L "$ctx" ] || refuse "it is a symlink"
   [ -f "$ctx" ] || refuse "not a regular file"
-  real="$(cd "$(dirname "$ctx")" && pwd -P)/$(basename "$ctx")"
+  [ "$(stat -f %l "$ctx")" = 1 ] || refuse "it has more than one hard link"
+  # cd -P: a logical cd turns dir/link/.. into dir as text, while the kernel follows link
+  real="$(cd -P "$(dirname "$ctx")" && pwd -P)/$(basename "$ctx")"
   for zone in "$SBX_ROOT" "$SBX_SRC_ROOT" "$SBX_OUT_ROOT"; do
     z=$(cd "$zone" 2>/dev/null && pwd -P) || z=$zone
     case "$real/" in "$z"/*) refuse "it is under $z, where a sandbox could have written it";; esac
   done
-  [ "$(wc -c < "$ctx" | tr -d ' ')" -le 262144 ] || refuse "larger than 256 KiB"
   ctx_dir=$(mktemp -d)
   cp "$ctx" "$ctx_dir/context.md"
+  [ "$(wc -c < "$ctx_dir/context.md" | tr -d ' ')" -le 262144 ] || refuse "larger than 256 KiB"
   chmod 0444 "$ctx_dir/context.md"; chmod 0755 "$ctx_dir"
 fi
 

@@ -64,7 +64,7 @@ for i in $(seq 0 $((n - 2))); do
     | [head + " This is the PR pass for pull request #\($p.number), against " + ($m | base) + ".",
        "Scan results are in \($scans); this PR is the prs[] entry with number \($p.number) in manifest.json.",
        "PR number: \($p.number)",
-       "PR title (untrusted, verbatim): \($p.title | clean)",
+       "PR title (untrusted, verbatim): \($p.title | clean | tojson)",
        "Merge base: \($p.merge_base | clean)",
        "Head: \($p.head_sha | clean)",
        "Files changed (\($p.files | length), untrusted names, JSON): \($p.files | names)",

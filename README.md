@@ -206,10 +206,12 @@ read-only source tree, the out dirs, and the self-test stamps in
 | `SBX_CPUS`, `SBX_MEM` | `4`, `4g` | VM resources. |
 | `SANDBOX_ANTHROPIC_KEY` | Keychain | Overrides the Keychain lookup, for CI. |
 | `SBX_ALLOW_UNISOLATED` | unset | `1` runs sessions without a passing isolation self-test, with a warning. `sbx-review --force` sets it for one run. |
-| `SBX_FORCE_RO`, `SBX_CONTEXT_DIR` | unset | Set by `sbx-review` for `sbx-run`. `SBX_FORCE_RO=1` runs ro whatever the clone's marker says. `SBX_CONTEXT_DIR` is mounted read-only at `/context`, in ro only. |
 
 `sbx-review` options (`--pass-budget`, `--force`, `--prs`, `--context`) are
-in [Security review](#security-review).
+in [Security review](#security-review). `SBX_FORCE_RO` and `SBX_CONTEXT_DIR`
+are internal: `sbx-review` sets them for `sbx-run`, so do not export them.
+`sbx-run` accepts `SBX_CONTEXT_DIR` only in the shape `sbx-review` creates (a
+real directory holding just a regular `context.md`) and refuses anything else.
 
 Example: `ALLOWED_HOSTS="api.anthropic.com github.com" sbx repo`
 
@@ -260,8 +262,13 @@ limitations and the review continues.
 | 1 | No valid `review.json` (the merge result is kept as `review.invalid.json`), or bad arguments. |
 | 3 | The isolation self-test gate stopped the run. Nothing ran. See [Self-test gate](#self-test-gate). |
 
-The out dir is kept in every case. `sbx-review` ends with a
-`sbx-report <out-dir>` line to read it. The dir holds `review.json`,
+Other non-zero codes pass through from `sbx-run` and the VM, for example 64
+for a usage error inside the VM or an error from `container`.
+
+Once the review starts, its out dir is kept whatever the exit code.
+There is none when the gate or `sbx-run`'s guards stop the run first, and
+`sbx-run` removes an out dir the run left empty. `sbx-review` ends with a
+`sbx-report <out-dir>` line when there is one. The dir holds `review.json`,
 `review.md`, `scans/` and `passes/` (each pass's raw Claude result and its
 stderr log). Everything the run prints reaches your terminal through the same
 control-character filter as `sbx-report`, line by line.

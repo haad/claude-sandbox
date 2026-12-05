@@ -17,8 +17,11 @@
 #        ALLOWED_HOSTS  egress, space separated       (default api.anthropic.com; rw adds registries)
 #        SBX_CPUS / SBX_MEM                           (default 4 / 4g)
 #        SBX_ALLOW_UNISOLATED=1  run even without a passing isolation self-test
-#        SBX_FORCE_RO=1          ro whatever the clone's marker says (sbx-review)
-#        SBX_CONTEXT_DIR         ro only: mounted read-only at /context (sbx-review)
+# Internal, set by sbx-review only:
+#        SBX_FORCE_RO=1          ro whatever the clone's marker says
+#        SBX_CONTEXT_DIR         ro only: mounted read-only at /context. Accepted only as
+#                                sbx-review makes it: a real dir holding just a regular,
+#                                single-link context.md of at most 256 KiB
 #
 # Every command except a bare `bash` needs an .ok self-test stamp for the current
 # image (see sbx-selftest); without one it exits 3.
@@ -43,6 +46,18 @@ fi
 for f in .ssh .aws .gnupg .kube; do
   [ -e "$SRC/$f" ] && { echo "sbx-run: '$SRC/$f' exists in the source dir, refusing" >&2; exit 1; }
 done
+# A stale SBX_CONTEXT_DIR in the shell must not mount an arbitrary host dir into sessions.
+CTX_DIR=""
+if [ -n "${SBX_CONTEXT_DIR:-}" ]; then
+  ctxbad() { echo "sbx-run: refusing SBX_CONTEXT_DIR '$SBX_CONTEXT_DIR': $*. Only sbx-review sets it; unset it." >&2; exit 1; }
+  [ -d "$SBX_CONTEXT_DIR" ] && [ ! -L "$SBX_CONTEXT_DIR" ] || ctxbad "not a real directory"
+  CTX_DIR=$(cd -P "$SBX_CONTEXT_DIR" && pwd -P)
+  case "$CTX_DIR" in *,*) ctxbad "the path contains a comma";; esac
+  [ "$(ls -A "$CTX_DIR")" = context.md ] || ctxbad "it must hold exactly one entry, context.md"
+  [ -f "$CTX_DIR/context.md" ] && [ ! -L "$CTX_DIR/context.md" ] || ctxbad "context.md is not a regular file"
+  [ "$(stat -f %l "$CTX_DIR/context.md")" = 1 ] || ctxbad "context.md has more than one hard link"
+  [ "$(wc -c < "$CTX_DIR/context.md" | tr -d ' ')" -le 262144 ] || ctxbad "context.md is larger than 256 KiB"
+fi
 sbx_require_runtime
 
 # Claude never starts without the isolation flags: leading options are claude args
@@ -89,15 +104,10 @@ rc=0
 
 if [ "$MODE" = ro ]; then
   # ---- ro: read-only source, findings to a fresh /out, /out defanged afterwards
-  CTX=()
-  if [ -n "${SBX_CONTEXT_DIR:-}" ]; then
-    case "$SBX_CONTEXT_DIR" in *,*) echo "sbx-run: SBX_CONTEXT_DIR must not contain a comma" >&2; exit 1;; esac
-    [ -d "$SBX_CONTEXT_DIR" ] && [ ! -L "$SBX_CONTEXT_DIR" ] || { echo "sbx-run: SBX_CONTEXT_DIR '$SBX_CONTEXT_DIR' is not a directory" >&2; exit 1; }
-    CTX=(--mount "type=bind,source=$SBX_CONTEXT_DIR,target=/context,readonly")
-  fi
+  CTX=(); [ -z "$CTX_DIR" ] || CTX=(--mount "type=bind,source=$CTX_DIR,target=/context,readonly")
   OUT="$SBX_OUT_ROOT/$(basename "$SRC")-$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$OUT"
-  echo "sandbox: mode=ro  src=$SRC (ro)  out=$OUT  egress=${ALLOWED_HOSTS:-api.anthropic.com}${SBX_CONTEXT_DIR:+  context=/context (ro)}" >&2
+  echo "sandbox: mode=ro  src=$SRC (ro)  out=$OUT  egress=${ALLOWED_HOSTS:-api.anthropic.com}${CTX_DIR:+  context=/context (ro)}" >&2
   container run $SBX_TTY --rm "${COMMON[@]}" \
     --mount "type=bind,source=$SRC,target=/work,readonly" \
     -v "$OUT:/out" \

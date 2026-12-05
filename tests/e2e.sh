@@ -21,9 +21,11 @@ case "${1:-}" in
   *) echo "usage: tests/e2e.sh budget|full" >&2; exit 64;;
 esac
 
-code=0
-"$root/bin/sbx-review" "$clone" "${args[@]}" > "$tmp/out" 2> >(tee "$tmp/err" >&2) || code=$?
-sleep 1   # let tee flush
+# stderr through tee in the same pipeline, so it is complete when the pipeline ends
+set +e
+"$root/bin/sbx-review" "$clone" "${args[@]}" 2>&1 > "$tmp/out" | tee "$tmp/err" >&2
+code=${PIPESTATUS[0]}
+set -e
 [ $code -eq $want_rc ] && ok "exit $code" || fail "exit $code, want $want_rc"
 dir=$(sed -n 's/^sbx-report //p' "$tmp/out")
 [ -n "$dir" ] || { fail "no sbx-report line"; exit 1; }
@@ -50,6 +52,6 @@ else
   has "#218 overlaps #216" '^Overlaps with: #216$' "$tmp/pr218"
   has "gitleaks ran" '^\| gitleaks \| [^|]+ \| ran \|'
   has "osv-scanner ran" '^\| osv-scanner \| [^|]+ \| ran \|'
-  has "all passes ok" '^- pr-218: ok, '
+  for p in base pr-216 pr-218; do has "pass $p ok" "^- $p: ok, "; done
 fi
 exit $rc
