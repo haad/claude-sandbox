@@ -84,6 +84,25 @@ run_sbx "$root/bin/sbx-run" "$src" bash -c x
 [ $code -eq 3 ] || fail "(e) bash -c x: exit $code, want 3"
 [ ! -s "$base/runs" ] || fail "(e) bash -c x ran: $(cat "$base/runs")"
 
+# (e1) SBX_SELFTEST=1 skips the gate only for the self-test's own command
+reset; echo "FAIL flags: x" > "$state/selftest-$DIGEST.fail"
+for args in "" "sbx-review-inner" "bash -c x" "sbx-selftest-inner extra"; do
+  : > "$base/runs"
+  run_sbx env SBX_SELFTEST=1 "$root/bin/sbx-run" "$src" $args
+  [ $code -eq 3 ] || fail "(e1) SBX_SELFTEST=1 '$args': exit $code, want 3"
+  [ ! -s "$base/runs" ] || fail "(e1) SBX_SELFTEST=1 '$args' ran: $(cat "$base/runs")"
+done
+: > "$base/runs"
+run_sbx env SBX_SELFTEST=1 "$root/bin/sbx-run" "$src" sbx-selftest-inner
+[ $code -eq 0 ] && [ "$(runs_with sbx-selftest-inner)" -eq 1 ] || fail "(e1) SBX_SELFTEST=1 sbx-selftest-inner: exit $code, runs: $(cat "$base/runs")"
+
+# (e3) the self-test the gate starts does not inherit sbx-review's context mount
+reset; mkdir -p "$base/ctx"; echo notes > "$base/ctx/context.md"
+run_sbx env SBX_FORCE_RO=1 SBX_CONTEXT_DIR="$base/ctx" "$root/bin/sbx-run" "$src" sbx-review-inner
+[ "$(runs_with sbx-selftest-inner)" -eq 1 ] || fail "(e3) selftest not run: $(cat "$base/runs")"
+grep sbx-selftest-inner "$base/runs" | grep -q target=/context && fail "(e3) selftest run got the /context mount: $(grep sbx-selftest-inner "$base/runs")"
+tail -n 1 "$base/runs" | grep -q 'target=/context,readonly.* sbx-review-inner$' || fail "(e3) session lost its /context mount: $(tail -n 1 "$base/runs")"
+
 # (e2) claude args always go through sbx-claude
 reset; echo "PASS flags: x" > "$state/selftest-$DIGEST.ok"
 run_sbx "$root/bin/sbx-run" "$src" claude -p x

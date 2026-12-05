@@ -96,8 +96,9 @@ sbx-selftest                  # rerun the isolation self-test for the current im
 to `sbx-claude ...`, so Claude always gets the isolation flags. The image's
 default command is `sbx-claude` too.
 
-Each run gets its own output dir, `$SBX_ROOT/out/<name>-<timestamp>`. Tell
-Claude to write findings to `/out`. If it needs to build or run tests, it can
+Each run gets its own fresh output dir,
+`$SBX_ROOT/out/<name>-<timestamp>-<random>`. Tell Claude to write findings to
+`/out`. If it needs to build or run tests, it can
 copy `/work/repo` to `/tmp` inside the VM, which is tmpfs and vanishes on exit.
 
 ### rw mode
@@ -112,8 +113,8 @@ sbx-mode $SBX_ROOT/src/repo   # prints ro or rw
 ```
 
 `sbx-clone` writes the mode to `<clone>/.sbx-mode`, next to `repo/` and
-`pr-meta/`. That directory is never mounted, so the agent cannot change its
-own mode. A missing, garbage or symlinked marker means ro. An rw marker on a
+`pr-meta/`. ro mounts that directory read-only at `/work`; rw mounts only
+`repo/` and `pr-meta/`. Either way the agent cannot change its own mode. A missing, garbage or symlinked marker means ro. An rw marker on a
 clone outside `SBX_SRC_ROOT` is downgraded to ro with a message, so a tarball
 that carries a `.sbx-mode` cannot buy a writable mount. Under `SBX_SRC_ROOT`,
 an rw clone whose `repo/` or `repo/.git` is missing or a symlink is refused:

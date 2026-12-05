@@ -73,6 +73,17 @@ review "$clone" --context "$base/trusted/hard.md"
 [ $code -ne 0 ] && grep -q refusing "$base/err" || fail "hard link into SBX_ROOT: exit $code: $(cat "$base/err")"
 no_calls "hard link into SBX_ROOT"
 
+# case-insensitive APFS: the zone typed in another case is still the zone
+echo notes > "$sbx/case.md"   # single link: the refusal must come from the zone check
+if [ -e "$base/SBX/case.md" ]; then
+  review "$clone" --context "$base/SBX/case.md"
+  grep -q "under $sbx" "$base/err" || fail "zone in other case: not refused by the zone check: $(cat "$base/err")"
+  [ $code -ne 0 ] && grep -q refusing "$base/err" || fail "zone in other case: exit $code: $(cat "$base/err")"
+  no_calls "zone in other case"
+else
+  echo "  skip: case-sensitive file system"
+fi
+
 # CDPATH: a relative --context must be checked where it is read, not in a CDPATH dir
 mkdir -p "$base/trusted/notes" "$clone/notes"
 echo TRUSTED > "$base/trusted/notes/ctx.md"; echo ATTACKER > "$clone/notes/ctx.md"
@@ -119,7 +130,7 @@ case "$run" in *" claude-sandbox sbx-review-inner --prs 216,218 --pass-budget 0.
 grep -q 'mode=ro' "$base/err" || fail "sandbox did not report mode=ro"
 cmp -s "$base/ctx-seen" "$base/trusted/ctx.md" || fail "/context/context.md differs from --context"
 [ -s "$base/ctx-dir" ] && [ ! -e "$(cat "$base/ctx-dir")" ] || fail "context temp dir not removed: $(cat "$base/ctx-dir" 2>/dev/null)"
-grep -Eq "^sbx-report $sbx/out/proj-[0-9]{8}-[0-9]{6}\$" "$base/out" || fail "no sbx-report line: $(cat "$base/out")"
+grep -Eq "^sbx-report $sbx/out/proj-[0-9]{8}-[0-9]{6}-[A-Za-z0-9]{6}\$" "$base/out" || fail "no sbx-report line: $(cat "$base/out")"
 
 # without --context: no /context mount; defaults --prs open --pass-budget 5
 rm -f "$base/run-rc"
@@ -127,6 +138,25 @@ review "$clone"
 [ $code -eq 0 ] || fail "default run: exit $code: $(cat "$base/err")"
 grep -q 'target=/context' "$base/calls" && fail "/context mounted without --context"
 grep -q ' claude-sandbox sbx-review-inner --prs open --pass-budget 5$' "$base/calls" || fail "defaults: $(grep '^run ' "$base/calls")"
+
+# ALLOWED_HOSTS from the shell does not widen the review's egress
+rm -f "$base/calls"; code=0
+env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SANDBOX_ANTHROPIC_KEY=dummy ALLOWED_HOSTS="api.anthropic.com evil.example" \
+  "$root/bin/sbx-review" "$clone" > /dev/null 2> "$base/err" < /dev/null || code=$?
+[ $code -eq 0 ] || fail "ALLOWED_HOSTS run: exit $code: $(cat "$base/err")"
+grep '^run ' "$base/calls" | grep -q evil.example && fail "ALLOWED_HOSTS reached the review: $(grep '^run ' "$base/calls")"
+grep -q 'egress=api.anthropic.com  ' "$base/err" || grep -q 'egress=api.anthropic.com$' "$base/err" || fail "egress not api.anthropic.com: $(grep egress= "$base/err")"
+
+# same-second runs of one clone get separate out dirs, never a reused one
+printf '#!/bin/sh\necho 20990101-000000\n' > "$base/stub/date"; chmod +x "$base/stub/date"
+rm -rf "$sbx/out"/proj-20990101-000000*
+for i in 1 2; do
+  env PATH="$base/stub:$PATH" HOME="$base/home" SBX_ROOT="$sbx" SANDBOX_ANTHROPIC_KEY=dummy SBX_FORCE_RO=1 \
+    "$root/bin/sbx-run" "$clone" bash > /dev/null 2>&1 < /dev/null || fail "same-second run $i failed"
+done
+n=$(ls -1d "$sbx/out"/proj-20990101-000000* 2>/dev/null | wc -l | tr -d ' ')
+[ "$n" -eq 2 ] || fail "same-second runs: want 2 out dirs, got $n: $(ls "$sbx/out")"
+rm -f "$base/stub/date"
 
 # --- --force: runs despite a failed self-test; without it, exit 3 ---------------------
 state="$base/home/.claude-sandbox/state"

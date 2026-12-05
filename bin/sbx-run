@@ -106,8 +106,9 @@ rc=0
 if [ "$MODE" = ro ]; then
   # ---- ro: read-only source, findings to a fresh /out, /out defanged afterwards
   CTX=(); [ -z "$CTX_DIR" ] || CTX=(--mount "type=bind,source=$CTX_DIR,target=/context,readonly")
-  OUT="$SBX_OUT_ROOT/$(basename "$SRC")-$(date +%Y%m%d-%H%M%S)"
-  mkdir -p "$OUT"
+  # a fresh dir every run: two runs in the same second never share one
+  mkdir -p "$SBX_OUT_ROOT"
+  OUT=$(mktemp -d "$SBX_OUT_ROOT/$(basename "$SRC")-$(date +%Y%m%d-%H%M%S)-XXXXXX")
   echo "sandbox: mode=ro  src=$SRC (ro)  out=$OUT  egress=${ALLOWED_HOSTS:-api.anthropic.com}${CTX_DIR:+  context=/context (ro)}" >&2
   container run $SBX_TTY --rm "${COMMON[@]}" \
     --mount "type=bind,source=$SRC,target=/work,readonly" \

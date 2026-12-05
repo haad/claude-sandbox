@@ -18,8 +18,9 @@ sbx_require_runtime() {
 # evaluated at source time: inside $(...) stdout is a pipe, so a function test is always false
 SBX_TTY=; [ -t 0 ] && [ -t 1 ] && SBX_TTY=-it
 
-# Clone mode lives in <clone-parent>/.sbx-mode, next to repo/ and pr-meta/. The
-# parent is never mounted, so the agent cannot change its own mode.
+# Clone mode lives in <clone-parent>/.sbx-mode, next to repo/ and pr-meta/. ro mounts
+# the parent read-only at /work, rw mounts only repo/ and pr-meta/, so the agent cannot
+# change its own mode.
 #   ro  analysis: read-only mount, /out, defang      (default, also for missing/garbage/symlink marker)
 #   rw  development: writable repo/, registry egress, git restore + audit
 sbx_mode() {
@@ -192,11 +193,11 @@ sbx_image_digest() {
 }
 
 # sbx_selftest_gate <command args...>: called by sbx-run before any container run.
-# Not for plain `bash` (sbx-shell, no further args), the self-test itself, or
-# SBX_ALLOW_UNISOLATED=1. No stamp (never tested, or the last test was inconclusive):
-# run the test now.
+# Not for plain `bash` (sbx-shell, no further args), the self-test itself (SBX_SELFTEST=1
+# with exactly `sbx-selftest-inner`), or SBX_ALLOW_UNISOLATED=1. No stamp (never tested,
+# or the last test was inconclusive): run the test now, without sbx-review's context.
 sbx_selftest_gate() {
-  [ "${SBX_SELFTEST:-}" = 1 ] && return 0
+  [ "${SBX_SELFTEST:-}" = 1 ] && [ $# -eq 1 ] && [ "$1" = sbx-selftest-inner ] && return 0
   [ $# -eq 1 ] && [ "$1" = bash ] && return 0
   if [ "${SBX_ALLOW_UNISOLATED:-}" = 1 ]; then
     echo "sandbox: WARNING: SBX_ALLOW_UNISOLATED=1, running without a passing isolation self-test" >&2
@@ -208,7 +209,7 @@ sbx_selftest_gate() {
   [ -f "$s.ok" ] && return 0
   if [ ! -f "$s.fail" ]; then
     echo "sandbox: image $d has no isolation self-test yet, running it" >&2
-    "$(dirname "${BASH_SOURCE[0]}")/../bin/sbx-selftest" >&2 || true
+    env -u SBX_CONTEXT_DIR -u SBX_FORCE_RO "$(dirname "${BASH_SOURCE[0]}")/../bin/sbx-selftest" >&2 || true
     [ -f "$s.ok" ] && return 0
   fi
   [ ! -f "$s.fail" ] || grep '^FAIL ' "$s.fail" >&2 || true

@@ -54,6 +54,14 @@ if [ -n "$ctx" ]; then
   for zone in "$SBX_ROOT" "$SBX_SRC_ROOT" "$SBX_OUT_ROOT"; do
     z=$(cd -P "$zone" 2>/dev/null && pwd -P) || z=$zone
     case "$real/" in "$z"/*) refuse "it is under $z, where a sandbox could have written it";; esac
+    # pwd -P keeps the typed case, and APFS is usually case-insensitive: compare ancestors
+    # by file identity too
+    d=$(dirname "$real")
+    while :; do
+      [ "$d" -ef "$z" ] && refuse "it is under $z, where a sandbox could have written it"
+      [ "$d" = / ] && break
+      d=$(dirname "$d")
+    done
   done
   ctx_dir=$(mktemp -d)
   cp "$ctx" "$ctx_dir/context.md"
@@ -62,12 +70,13 @@ if [ -n "$ctx" ]; then
 fi
 
 # --- run ------------------------------------------------------------------------------------
-# sbx-run names the out dir <clone basename>-<timestamp>; the new one is the review's.
+# sbx-run names the out dir <clone basename>-<timestamp>-<6 random>; the new one is the review's.
 name=$(basename "$(cd "$clone" && pwd -P)")
-newest_out() { ls -1td "$SBX_OUT_ROOT/$name"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9] 2>/dev/null | head -n 1 || true; }
+newest_out() { ls -1td "$SBX_OUT_ROOT/$name"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-?????? 2>/dev/null | head -n 1 || true; }
 sanitize_lines() { local l; while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l" | sbx_sanitize; done; }
 
 before=$(newest_out)
+unset ALLOWED_HOSTS   # review egress is api.anthropic.com only, whatever the shell exports
 set +e
 SBX_FORCE_RO=1 SBX_CONTEXT_DIR="$ctx_dir" "$here/sbx-run" "$clone" sbx-review-inner --prs "$prs" --pass-budget "$budget" \
   < /dev/null 2>&1 | sanitize_lines >&2
