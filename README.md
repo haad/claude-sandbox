@@ -6,6 +6,10 @@ code, is hostile. Containment does the work, not Claude's judgment.
 
 Tested on macOS 26 with `container` 1.1.0 (Homebrew).
 
+To do a security review of a repository, start with the
+[user guide](docs/user-guide.md). Changes and known issues are in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Threat model
 
 | Risk | Control |
@@ -20,7 +24,7 @@ Tested on macOS 26 with `container` 1.1.0 (Homebrew).
 | Accidentally mounting your home or all your projects | `sbx-run` refuses `/`, `/Users`, `/Volumes`, `$HOME`, system dirs, paths shallower than `/a/b/c/repo`, and any dir containing `.ssh`, `.aws`, `.gnupg` or `.kube`. |
 | Resource abuse | CPU and memory caps (default 4 / 4g). |
 | The repo steers Claude through its own agent config: `CLAUDE.md` (root or nested), `.claude/` skills, agents, commands and hooks, `.mcp.json` | Claude starts only through `sbx-claude`, whose flags load none of it. A root-owned managed policy blocks hooks, project MCP servers and `CLAUDE.md` even without the flags. A self-test proves both on every image before any session runs. See [Isolation from repo agent config](#isolation-from-repo-agent-config). |
-| Repo text (code, comments, commit messages, PR bodies, review comments) addresses the model: content injection | Config cannot close this. Scanner and injection-scan hits become findings the runner owns. The runner keeps the scan results and each pass's output where the model, running as `node`, cannot write, and merges them as root, so a pass cannot remove a runner finding, rewrite another pass or plant the report. A verdict floor turns a model `merge` into `needs_human` on exec-surface changes, runner findings or a failed pass. See [In-VM trust boundary](#in-vm-trust-boundary). |
+| Repo text (code, comments, commit messages, PR bodies, review comments) addresses the model: content injection | Config cannot close this. Scanner and injection-scan hits become findings the runner owns. The runner keeps the scan results and each pass's output where the model, running as `node`, cannot write, and merges them as root, so a pass cannot remove a runner finding, rewrite another pass or plant the report on a normal run (see Known issues in [CHANGELOG.md](CHANGELOG.md) for the error path). A verdict floor turns a model `merge` into `needs_human` on exec-surface changes, runner findings or a failed pass. See [In-VM trust boundary](#in-vm-trust-boundary). |
 | A prompt-injected review attacks you through its report | The host never parses `review.json`. The VM renders `review.md` with HTML, links and Markdown structure escaped; `sbx-report` strips control characters again on the host. |
 
 Apple `container` runs each container in its own lightweight VM, so the
@@ -305,7 +309,10 @@ uid:
   background process for the next one.
 - `/out` is writable from `node` (the host mount does not enforce uids), so
   the runner empties it before it writes `review.json`, `review.md`,
-  `passes/` and `scans/`. Whatever a pass put there is gone.
+  `passes/` and `scans/`. Whatever a pass put there is gone on a normal run.
+  Known issue in 0.1.0: if a pass makes the runner stop with an error, `/out`
+  is not emptied and can keep a `review.md` the pass wrote. Read a report only
+  when `sbx-review` exits 0 or 2.
 
 What this does not cover: the scanners run on untrusted input as `node`, so a
 scanner exploit can forge what `sbx-prepare` reports, though not touch the
