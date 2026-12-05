@@ -144,5 +144,11 @@ check 'timeout in limitations' 'any(.run.limitations[]; . == "pass pr-1 timed ou
 assert "no node process survives the timeout" [ -z "$(node_procs)" ]
 rm -f /tmp/stub-mode
 
+# --- 3. no out dir: refused before anything runs ------------------------------------------
+code=0
+SBX_WORK=$fx SBX_OUT=/var/tmp/no-such-out "$sbx/bin/sbx-review-inner" --prs 1 2> /tmp/runner.log || code=$?
+assert "no out dir: exit 1 (got $code)" [ $code -eq 1 ]
+assert "no out dir: nothing ran" bash -c "! grep -q 'sbx-prepare:\|pass base' /tmp/runner.log"
+
 [ $rc -eq 0 ] || { echo "runner log:"; tail -n 20 /tmp/runner.log; }
 exit $rc

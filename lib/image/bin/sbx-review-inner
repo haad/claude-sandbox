@@ -48,11 +48,13 @@ while [ $# -gt 0 ]; do
 done
 [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$budget" =~ [1-9] ]] || usage
 [[ "$tmo" =~ ^[1-9][0-9]*$ ]] || usage
+[ -d "$OUT" ] && [ ! -L "$OUT" ] || die "no out dir $OUT"
 
 # --- node: run, kill, wipe -----------------------------------------------------------------
 NODE_UID=$(id -u node)
 state=/run/sbx; pub=/run/sbx-pub
-as_node() { setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set=-all -- "$@"; }
+NODE=(setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set=-all --)   # no caps, ever
+as_node() { "${NODE[@]}" "$@"; }
 node_alive() { # any live (non-zombie) process of uid node?
   local p k v st uid
   for p in /proc/[0-9]*; do
@@ -125,7 +127,7 @@ run_pass() { # id schema-name task
   local id=$1 rc=0 t0=$SECONDS h="/home/node/$1"
   echo "sbx-review-inner: pass $id" >&2
   mkdir -m 0700 "$h"; chown node:node "$h"
-  ( cd "$WORK" && exec timeout -k 10 "$tmo" setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set=-all -- \
+  ( cd "$WORK" && exec timeout -k 10 "$tmo" "${NODE[@]}" \
       env HOME="$h" SBX_OUT="$pub" "$here/sbx-claude" -p --output-format json --json-schema "$(cat "$schema/$2.v1.json")" \
       --max-budget-usd "$budget" ${ctx[@]+"${ctx[@]}"} "$3" ) > "$state/passes/$id.json" 2> "$state/passes/$id.log" < /dev/null || rc=$?
   reap; wipe
