@@ -17,6 +17,8 @@
 #        ALLOWED_HOSTS  egress, space separated       (default api.anthropic.com; rw adds registries)
 #        SBX_CPUS / SBX_MEM                           (default 4 / 4g)
 #        SBX_ALLOW_UNISOLATED=1  run even without a passing isolation self-test
+#        SBX_FORCE_RO=1          ro whatever the clone's marker says (sbx-review)
+#        SBX_CONTEXT_DIR         ro only: mounted read-only at /context (sbx-review)
 #
 # Every command except a bare `bash` needs an .ok self-test stamp for the current
 # image (see sbx-selftest); without one it exits 3.
@@ -67,7 +69,8 @@ unset SANDBOX_ANTHROPIC_KEY
 # --- mode: ro (analysis) or rw (development), from the clone's marker ---------
 # rw is honoured only for clones under SBX_SRC_ROOT with a real repo/ and repo/.git,
 # so a stray tarball carrying a .sbx-mode cannot buy itself a writable mount.
-MODE=$(sbx_mode "$SRC")
+# SBX_FORCE_RO=1 skips the marker: a review never gets a writable tree or rw egress.
+if [ "${SBX_FORCE_RO:-}" = 1 ]; then MODE=ro; else MODE=$(sbx_mode "$SRC"); fi
 if [ "$MODE" = rw ]; then
   case "$SRC/" in "$(cd "$SBX_SRC_ROOT" 2>/dev/null && pwd -P)"/*) ;; *)
     echo "sbx-run: '$SRC' has an rw marker but is not under SBX_SRC_ROOT ($SBX_SRC_ROOT); treating as ro" >&2; MODE=ro;;
@@ -86,12 +89,19 @@ rc=0
 
 if [ "$MODE" = ro ]; then
   # ---- ro: read-only source, findings to a fresh /out, /out defanged afterwards
+  CTX=()
+  if [ -n "${SBX_CONTEXT_DIR:-}" ]; then
+    case "$SBX_CONTEXT_DIR" in *,*) echo "sbx-run: SBX_CONTEXT_DIR must not contain a comma" >&2; exit 1;; esac
+    [ -d "$SBX_CONTEXT_DIR" ] && [ ! -L "$SBX_CONTEXT_DIR" ] || { echo "sbx-run: SBX_CONTEXT_DIR '$SBX_CONTEXT_DIR' is not a directory" >&2; exit 1; }
+    CTX=(--mount "type=bind,source=$SBX_CONTEXT_DIR,target=/context,readonly")
+  fi
   OUT="$SBX_OUT_ROOT/$(basename "$SRC")-$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$OUT"
-  echo "sandbox: mode=ro  src=$SRC (ro)  out=$OUT  egress=${ALLOWED_HOSTS:-api.anthropic.com}" >&2
+  echo "sandbox: mode=ro  src=$SRC (ro)  out=$OUT  egress=${ALLOWED_HOSTS:-api.anthropic.com}${SBX_CONTEXT_DIR:+  context=/context (ro)}" >&2
   container run $SBX_TTY --rm "${COMMON[@]}" \
     --mount "type=bind,source=$SRC,target=/work,readonly" \
     -v "$OUT:/out" \
+    ${CTX[@]+"${CTX[@]}"} \
     ${ALLOWED_HOSTS:+-e ALLOWED_HOSTS="$ALLOWED_HOSTS"} \
     "$IMAGE" "$@" || rc=$?
   sbx_harden_dir "$OUT" defang

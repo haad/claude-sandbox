@@ -1,4 +1,5 @@
-# Shared by run.sh and clone.sh. Host-side handling of directories a sandbox wrote to.
+# Shared by the bin/ scripts (sbx-run, sbx-clone, sbx-review, sbx-report, sbx-selftest).
+# Host-side handling of directories a sandbox wrote to.
 # Rule: the host stores bytes, it never interprets them. Nothing here follows symlinks.
 
 IMAGE=claude-sandbox
@@ -210,7 +211,7 @@ sbx_selftest_gate() {
     "$(dirname "${BASH_SOURCE[0]}")/../bin/sbx-selftest" >&2 || true
     [ -f "$s.ok" ] && return 0
   fi
-  [ -f "$s.fail" ] && grep '^FAIL ' "$s.fail" >&2
+  [ ! -f "$s.fail" ] || grep '^FAIL ' "$s.fail" >&2 || true
   echo "sandbox: rerun the test: sbx-selftest" >&2
   echo "sandbox: isolation self-test failed for this image; rebuild, or set SBX_ALLOW_UNISOLATED=1 to run anyway" >&2
   exit 3

@@ -6,7 +6,7 @@ src="$(cd "$(dirname "$0")" && pwd)"
 prefix="${1:-$HOME/.claude-sandbox}"
 
 install -d -m 755 "$prefix/bin" "$prefix/lib"
-install -m 755 "$src/bin/sbx-run" "$src/bin/sbx-clone" "$src/bin/sbx-report" "$src/bin/sbx-selftest" "$prefix/bin/"
+install -m 755 "$src/bin/sbx-run" "$src/bin/sbx-clone" "$src/bin/sbx-report" "$src/bin/sbx-selftest" "$src/bin/sbx-review" "$prefix/bin/"
 install -m 644 "$src/lib/lib.sh" "$src/lib/sandbox.zsh" "$src/lib/Dockerfile" "$prefix/lib/"
 rm -rf "$prefix/lib/image"
 cp -R "$src/lib/image" "$prefix/lib/image"

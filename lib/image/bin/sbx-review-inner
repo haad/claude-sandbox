@@ -1,0 +1,89 @@
+#!/bin/bash
+# sbx-review-inner [--prs open|none|N,M,...] [--pass-budget USD]
+# The review runner, in the VM as node: sbx-prepare, then one claude pass for the base and
+# one per selected PR, in manifest order, each with its own budget; then sbx-merge and
+# sbx-render. A failed pass costs only that pass: sbx-merge records it in limitations.
+#   $SBX_OUT/passes/<base|pr-N>.json   claude's JSON result (stdout), .log its stderr
+#   $SBX_OUT/review.json, review.md     merged review and its rendering
+# Exit: sbx-merge's code (0 all passes ok, 2 some failed, 1 no valid review.json).
+# Task text is built from the manifest; repo-derived strings in it (PR title, file names,
+# branch name) are untrusted, so they are labelled, stripped of control characters and cut.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+schema="$(cd "$here/../schema" && pwd)"
+WORK="${SBX_WORK:-/work}"; OUT="${SBX_OUT:-/out}"
+CONTEXT=/context/context.md
+
+usage() { echo "usage: sbx-review-inner [--prs open|none|N,M,...] [--pass-budget USD]" >&2; exit 64; }
+sel=open budget=5
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prs)         [ $# -ge 2 ] || usage; sel=$2; shift 2;;
+    --pass-budget) [ $# -ge 2 ] || usage; budget=$2; shift 2;;
+    *) usage;;
+  esac
+done
+[[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$budget" =~ [1-9] ]] || usage
+
+"$here/sbx-prepare" --prs "$sel"
+m="$OUT/scans/manifest.json"
+passes="$OUT/passes"
+mkdir -p "$passes"
+
+n=$(jq '.prs | length + 1' "$m")
+max=$(awk -v n="$n" -v b="$budget" 'BEGIN { printf "%.2f", n * b }' | sed -E 's/(\.[0-9]*[1-9])0+$/\1/; s/\.0+$//')
+echo "$n passes, at most \$$max" >&2
+
+# untrusted string -> one line, no C0/C1, zero-width, line/paragraph separators or bidi
+# controls, at most 200 characters
+CLEAN='def clean: tostring | explode
+  | map(if . < 32 or (. >= 127 and . < 160) or (. >= 8203 and . <= 8207) or (. >= 8232 and . <= 8238)
+           or (. >= 8288 and . <= 8297) or . == 65279 then 32 else . end)
+  | implode | .[0:200];
+def names: (.[:100] | map(clean) | tojson) + (if length > 100 then " (+\(length - 100) more, see the manifest)" else "" end);
+def head: "Invoke the sbx:untrusted-review skill.";
+def base: "the base branch \(.base.name | clean) at \(.base.sha | clean) of \(.repo | clean)";'
+
+ctx=()
+[ -f "$CONTEXT" ] && ctx=(--append-system-prompt-file "$CONTEXT")
+
+run_pass() { # id schema-name task
+  local rc=0
+  echo "sbx-review-inner: pass $1" >&2
+  ( cd "$WORK" && "$here/sbx-claude" -p --output-format json --json-schema "$(cat "$schema/$2.v1.json")" \
+      --max-budget-usd "$budget" ${ctx[@]+"${ctx[@]}"} "$3" ) > "$passes/$1.json" 2> "$passes/$1.log" || rc=$?
+  echo "sbx-review-inner: pass $1: claude exit $rc, cost \$$(jq -r '.total_cost_usd | numbers' "$passes/$1.json" 2>/dev/null || echo '?')" >&2
+}
+
+task=$(jq -r --arg scans "$OUT/scans" "$CLEAN"' head + " Review " + base + ". Scan results are in \($scans). Return the base-pass result."' "$m")
+run_pass base base-pass "$task"
+
+for i in $(seq 0 $((n - 2))); do
+  id=$(jq -r ".prs[$i].number" "$m")
+  task=$(jq -r --arg scans "$OUT/scans" --argjson i "$i" "$CLEAN"' . as $m | .prs[$i] as $p
+    | [head + " This is the PR pass for pull request #\($p.number), against " + ($m | base) + ".",
+       "Scan results are in \($scans); this PR is the prs[] entry with number \($p.number) in manifest.json.",
+       "PR number: \($p.number)",
+       "PR title (untrusted, verbatim): \($p.title | clean)",
+       "Merge base: \($p.merge_base | clean)",
+       "Head: \($p.head_sha | clean)",
+       "Files changed (\($p.files | length), untrusted names, JSON): \($p.files | names)",
+       "Exec-surface files (untrusted names, JSON): \($p.exec_surface_files | names)",
+       "Overlapping PRs: \(if ($p.overlaps_with | length) > 0 then ($p.overlaps_with | map("#\(.)") | join(", ")) else "none" end)",
+       "Return the pr-pass result."] | join("\n")' "$m")
+  run_pass "pr-$id" pr-pass "$task"
+done
+
+rc=0
+"$here/sbx-merge" --manifest "$m" --passes "$passes" --out "$OUT/review.json" || rc=$?
+if [ $rc -eq 0 ] || [ $rc -eq 2 ]; then
+  if "$here/sbx-render" "$OUT/review.json" > "$OUT/review.md.new"; then
+    mv "$OUT/review.md.new" "$OUT/review.md"
+    echo "sbx-review-inner: review.json valid, exit $rc, total cost \$$(jq -r '.run.cost_usd * 100 | round / 100' "$OUT/review.json")" >&2
+  else
+    rm -f "$OUT/review.md.new"; rc=1
+  fi
+else
+  rc=1
+fi
+exit $rc

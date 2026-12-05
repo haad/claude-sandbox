@@ -42,10 +42,14 @@ sbx-clone() { "$SBX_BIN/sbx-clone" "$@"; }
 # sbx-out                        list run outputs, newest first
 sbx-out() { ls -1t "${SBX_OUT_ROOT:-${SBX_ROOT:-$HOME/sandbox}/out}"; }
 
+# sbx-review <clone-dir> [--context FILE] [--prs open|none|N,M,...] [--pass-budget USD] [--force]
+#                                 headless security review, always ro: review.json + review.md in a new out dir
+sbx-review() { "$SBX_BIN/sbx-review" "$@"; }
+
 # sbx-report [out-dir]           print a run's review.md (default: newest), control characters stripped
 sbx-report() { "$SBX_BIN/sbx-report" "$@"; }
 
 # sbx-clean                      remove stopped sandbox containers (normally none, --rm)
 sbx-clean() { container ls -a 2>/dev/null | awk '$2 ~ /claude-sandbox/ && $5 != "running" {print $1}' | xargs -r container rm; }
 
-if (( $+functions[compdef] )); then compdef '_files -/' sbx sbx-shell sbx-mode; fi
+if (( $+functions[compdef] )); then compdef '_files -/' sbx sbx-shell sbx-mode sbx-review; fi

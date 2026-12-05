@@ -1,0 +1,80 @@
+#!/bin/bash
+# Headless security review of a clone in the sandbox: base plus selected PRs, one claude
+# pass each, merged into review.json and rendered to review.md in a fresh out dir.
+#
+#   sbx-review <clone-dir> [--context FILE] [--prs open|none|N,M,...] [--pass-budget USD] [--force]
+#
+#   --context FILE     trusted project notes (Markdown, at most 256 KiB), mounted read-only
+#                      at /context. Refused when it is a symlink or lives in the untrusted zone.
+#   --prs SEL          open (default), none (base only), or a list of PR numbers
+#   --pass-budget USD  --max-budget-usd for every pass (default 5)
+#   --force            run without a passing isolation self-test (SBX_ALLOW_UNISOLATED=1)
+#
+# Always ro, whatever the clone's marker says (SBX_FORCE_RO=1 to sbx-run). Exit code is
+# sbx-run's: 0 all passes ok, 2 some passes failed, 1 no valid review.json, 3 self-test gate.
+# Sandbox output reaches the terminal only through sbx_sanitize, line by line.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/../lib/lib.sh"
+
+usage() { echo "usage: sbx-review <clone-dir> [--context FILE] [--prs open|none|N,M,...] [--pass-budget USD] [--force]" >&2; exit 1; }
+bad() { echo "sbx-review: $*" >&2; usage; }
+refuse() { echo "sbx-review: refusing --context '$ctx': $*" >&2; exit 1; }
+
+[ $# -ge 1 ] || usage
+case "$1" in -*) usage;; esac
+clone=$1; shift
+ctx="" prs=open budget=5
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --context)     [ $# -ge 2 ] || usage; ctx=$2; shift 2;;
+    --prs)         [ $# -ge 2 ] || usage; prs=$2; shift 2;;
+    --pass-budget) [ $# -ge 2 ] || usage; budget=$2; shift 2;;
+    --force)       export SBX_ALLOW_UNISOLATED=1; shift;;
+    *)             bad "unknown option '$1'";;
+  esac
+done
+re='^(open|none|[0-9]+(,[0-9]+)*)$'
+[[ $prs =~ $re ]] || bad "--prs wants open, none or N,M,..., got '$prs'"
+re='^[0-9]+(\.[0-9]+)?$'
+[[ $budget =~ $re ]] && [[ $budget =~ [1-9] ]] || bad "--pass-budget wants a positive decimal, got '$budget'"
+[ -d "$clone" ] || { echo "sbx-review: '$clone' is not a directory" >&2; exit 1; }
+
+# --- context: trusted notes, never from the untrusted zone --------------------------------
+ctx_dir=""
+cleanup() { [ -z "$ctx_dir" ] || { chmod -R u+w "$ctx_dir"; rm -rf "$ctx_dir"; }; }
+trap cleanup EXIT
+if [ -n "$ctx" ]; then
+  [ ! -L "$ctx" ] || refuse "it is a symlink"
+  [ -f "$ctx" ] || refuse "not a regular file"
+  real="$(cd "$(dirname "$ctx")" && pwd -P)/$(basename "$ctx")"
+  for zone in "$SBX_ROOT" "$SBX_SRC_ROOT" "$SBX_OUT_ROOT"; do
+    z=$(cd "$zone" 2>/dev/null && pwd -P) || z=$zone
+    case "$real/" in "$z"/*) refuse "it is under $z, where a sandbox could have written it";; esac
+  done
+  [ "$(wc -c < "$ctx" | tr -d ' ')" -le 262144 ] || refuse "larger than 256 KiB"
+  ctx_dir=$(mktemp -d)
+  cp "$ctx" "$ctx_dir/context.md"
+  chmod 0444 "$ctx_dir/context.md"; chmod 0755 "$ctx_dir"
+fi
+
+# --- run ------------------------------------------------------------------------------------
+# sbx-run names the out dir <clone basename>-<timestamp>; the new one is the review's.
+name=$(basename "$(cd "$clone" && pwd -P)")
+newest_out() { ls -1td "$SBX_OUT_ROOT/$name"-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9] 2>/dev/null | head -n 1 || true; }
+sanitize_lines() { local l; while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l" | sbx_sanitize; done; }
+
+before=$(newest_out)
+set +e
+SBX_FORCE_RO=1 SBX_CONTEXT_DIR="$ctx_dir" "$here/sbx-run" "$clone" sbx-review-inner --prs "$prs" --pass-budget "$budget" \
+  < /dev/null 2>&1 | sanitize_lines >&2
+rc=${PIPESTATUS[0]}
+set -e
+
+out=$(newest_out)
+if [ -n "$out" ] && [ "$out" != "$before" ]; then
+  echo "sbx-report $out"
+else
+  echo "sbx-review: no output dir from this run" >&2
+fi
+exit "$rc"
