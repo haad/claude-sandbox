@@ -1,10 +1,22 @@
 #!/bin/bash
-# sbx-review-inner [--prs open|none|N,M,...] [--pass-budget USD]
-# The review runner, in the VM as node: sbx-prepare, then one claude pass for the base and
-# one per selected PR, in manifest order, each with its own budget; then sbx-merge and
-# sbx-render. A failed pass costs only that pass: sbx-merge records it in limitations.
-#   $SBX_OUT/passes/<base|pr-N>.json   claude's JSON result (stdout), .log its stderr
-#   $SBX_OUT/review.json, review.md     merged review and its rendering
+# sbx-review-inner [--prs open|none|N,M,...] [--pass-budget USD] [--pass-timeout SECONDS]
+# The review runner, in the VM. The image entrypoint starts it as root after the firewall is
+# up; it first gives up every capability except the few it needs to switch uid and clean up
+# after node (no CAP_NET_ADMIN, so the firewall stays as it is). Untrusted work runs as node
+# with no capabilities and no_new_privs: sbx-prepare (scanners over the repo), then one claude
+# pass for the base and one per selected PR, in manifest order, each with its own budget and
+# wall-clock limit (default 1800 s; a pass that hits it is failed, with a limitation).
+#
+# Trust boundary: everything the runner reads back lives in /run/sbx (root, 0700): the scan
+# results copied out of sbx-prepare's scratch dir, and each pass's stdout and stderr, which
+# the runner redirects there itself. Passes read a root-owned read-only copy of the scans
+# ($SBX_OUT=/run/sbx-pub for them). Each pass gets a fresh empty HOME. After sbx-prepare and
+# after every pass, every node process is killed and every node-owned file under /tmp, /run,
+# /home/node, /dev/shm and /dev/mqueue is deleted, so nothing carries into the next pass.
+# sbx-merge and sbx-render run as root on /run/sbx. Only then is $SBX_OUT emptied (a pass may
+# have written there) and filled with what the runner wrote:
+#   scans/, passes/<base|pr-N>.json (claude's JSON result) and .log (its stderr),
+#   review.json and review.md (or review.invalid.json)
 # Exit: sbx-merge's code (0 all passes ok, 2 some failed, 1 no valid review.json).
 # Task text is built from the manifest; repo-derived strings in it (PR title, file names,
 # branch name) are untrusted, so they are labelled, stripped of control characters and cut.
@@ -13,22 +25,84 @@ here="$(cd "$(dirname "$0")" && pwd)"
 schema="$(cd "$here/../schema" && pwd)"
 WORK="${SBX_WORK:-/work}"; OUT="${SBX_OUT:-/out}"
 CONTEXT=/context/context.md
+die() { echo "sbx-review-inner: $*" >&2; exit 1; }
 
-usage() { echo "usage: sbx-review-inner [--prs open|none|N,M,...] [--pass-budget USD]" >&2; exit 64; }
-sel=open budget=5
+# --- privileges: root, keeping only chown dac_override fowner kill setgid setuid setpcap -----
+# (0x1eb; setpcap so setpriv can empty node's bounding set)
+[ "$(id -u)" = 0 ] || die "must start as root (the image entrypoint starts it so)"
+bnd=$(sed -n 's/^CapBnd:[[:space:]]*//p' /proc/self/status)
+if (( 0x$bnd & ~0x1eb )); then
+  exec setpriv --bounding-set=-all,+chown,+dac_override,+fowner,+kill,+setgid,+setuid,+setpcap -- "$0" "$@"
+fi
+if iptables -S > /dev/null 2>&1; then die "the runner can still use iptables, refusing"; fi
+
+usage() { echo "usage: sbx-review-inner [--prs open|none|N,M,...] [--pass-budget USD] [--pass-timeout SECONDS]" >&2; exit 64; }
+sel=open budget=5 tmo=1800
 while [ $# -gt 0 ]; do
   case "$1" in
-    --prs)         [ $# -ge 2 ] || usage; sel=$2; shift 2;;
-    --pass-budget) [ $# -ge 2 ] || usage; budget=$2; shift 2;;
+    --prs)          [ $# -ge 2 ] || usage; sel=$2; shift 2;;
+    --pass-budget)  [ $# -ge 2 ] || usage; budget=$2; shift 2;;
+    --pass-timeout) [ $# -ge 2 ] || usage; tmo=$2; shift 2;;
     *) usage;;
   esac
 done
 [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ "$budget" =~ [1-9] ]] || usage
+[[ "$tmo" =~ ^[1-9][0-9]*$ ]] || usage
 
-"$here/sbx-prepare" --prs "$sel"
-m="$OUT/scans/manifest.json"
-passes="$OUT/passes"
-mkdir -p "$passes"
+# --- node: run, kill, wipe -----------------------------------------------------------------
+NODE_UID=$(id -u node)
+state=/run/sbx; pub=/run/sbx-pub
+as_node() { setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set=-all -- "$@"; }
+node_alive() { # any live (non-zombie) process of uid node?
+  local p k v st uid
+  for p in /proc/[0-9]*; do
+    st="" uid=""
+    while read -r k v _; do case $k in State:) st=$v;; Uid:) uid=$v; break;; esac; done 2>/dev/null < "$p/status" || continue
+    [ "$uid" = "$NODE_UID" ] && [ "$st" != Z ] && return 0
+  done
+  return 1
+}
+reap() { # SIGKILL every node process (kill -1 as node reaches all of them), until none is left
+  local i
+  for i in $(seq 100); do
+    as_node bash -c 'kill -9 -1' 2>/dev/null || true
+    node_alive || return 0
+    sleep 0.1
+  done
+  die "node processes survive SIGKILL"
+}
+wipe() { # delete every node-owned file where node can write
+  local d
+  for d in /tmp /run /home/node /dev/shm /dev/mqueue; do
+    [ -d "$d" ] || continue
+    find "$d" -xdev -mindepth 1 -user "$NODE_UID" -delete 2>/dev/null || true
+    [ -z "$(find "$d" -xdev -mindepth 1 -user "$NODE_UID" -print -quit 2>/dev/null)" ] || die "cannot delete node's files under $d"
+  done
+}
+add_limitation() { # text -> appended to the runner's manifest copy
+  jq --arg l "$1" '.limitations += [$l]' "$m" > "$m.new" && mv "$m.new" "$m"
+}
+
+# Nothing of node's runs yet: a leftover state dir is from an earlier run in this VM.
+reap; wipe
+rm -rf "$state" "$pub"
+mkdir -m 0700 "$state" "$state/scans" "$state/passes"
+mkdir -m 0755 "$pub" "$pub/scans"
+chown root:root /home/node; chmod 0755 /home/node   # node writes only its per-pass HOME
+
+# --- sbx-prepare, as node, into a scratch dir; the runner keeps a copy -----------------------
+scratch=$(mktemp -d /tmp/sbx-prepare.XXXXXX); chown node:node "$scratch"
+rc=0
+( cd / && as_node env HOME="$scratch" SBX_WORK="$WORK" SBX_OUT="$scratch" "$here/sbx-prepare" --prs "$sel" ) < /dev/null || rc=$?
+reap
+[ $rc -eq 0 ] || { wipe; exit $rc; }
+[ -f "$scratch/scans/manifest.json" ] && [ ! -L "$scratch/scans/manifest.json" ] || die "sbx-prepare wrote no manifest"
+cp -RP "$scratch/scans/." "$state/scans/"
+find "$state/scans" -mindepth 1 ! -type f -exec rm -rf {} +   # regular files only
+wipe
+cp -R "$state/scans/." "$pub/scans/"; chmod 0444 "$pub/scans"/*
+m="$state/scans/manifest.json"
+jq -e '.prs | type == "array"' "$m" > /dev/null || die "manifest unreadable"
 
 n=$(jq '.prs | length + 1' "$m")
 max=$(awk -v n="$n" -v b="$budget" 'BEGIN { printf "%.2f", n * b }' | sed -E 's/(\.[0-9]*[1-9])0+$/\1/; s/\.0+$//')
@@ -48,19 +122,26 @@ ctx=()
 [ -f "$CONTEXT" ] && ctx=(--append-system-prompt-file "$CONTEXT")
 
 run_pass() { # id schema-name task
-  local rc=0
-  echo "sbx-review-inner: pass $1" >&2
-  ( cd "$WORK" && "$here/sbx-claude" -p --output-format json --json-schema "$(cat "$schema/$2.v1.json")" \
-      --max-budget-usd "$budget" ${ctx[@]+"${ctx[@]}"} "$3" ) > "$passes/$1.json" 2> "$passes/$1.log" || rc=$?
-  echo "sbx-review-inner: pass $1: claude exit $rc, cost \$$(jq -r '.total_cost_usd | numbers' "$passes/$1.json" 2>/dev/null || echo '?')" >&2
+  local id=$1 rc=0 t0=$SECONDS h="/home/node/$1"
+  echo "sbx-review-inner: pass $id" >&2
+  mkdir -m 0700 "$h"; chown node:node "$h"
+  ( cd "$WORK" && exec timeout -k 10 "$tmo" setpriv --reuid=node --regid=node --init-groups --no-new-privs --bounding-set=-all -- \
+      env HOME="$h" SBX_OUT="$pub" "$here/sbx-claude" -p --output-format json --json-schema "$(cat "$schema/$2.v1.json")" \
+      --max-budget-usd "$budget" ${ctx[@]+"${ctx[@]}"} "$3" ) > "$state/passes/$id.json" 2> "$state/passes/$id.log" < /dev/null || rc=$?
+  reap; wipe
+  if [ $rc -eq 124 ] || { [ $rc -eq 137 ] && [ $((SECONDS - t0)) -ge "$tmo" ]; }; then
+    add_limitation "pass $id timed out after $tmo s"
+  fi
+  echo "sbx-review-inner: pass $id: claude exit $rc, cost \$$(jq -r '.total_cost_usd | numbers' "$state/passes/$id.json" 2>/dev/null || echo '?')" >&2
 }
 
-task=$(jq -r --arg scans "$OUT/scans" "$CLEAN"' head + " Review " + base + ". Scan results are in \($scans). Return the base-pass result."' "$m")
+task=$(jq -r --arg scans "$pub/scans" "$CLEAN"' head + " Review " + base + ". Scan results are in \($scans). Return the base-pass result."' "$m")
 run_pass base base-pass "$task"
 
 for i in $(seq 0 $((n - 2))); do
   id=$(jq -r ".prs[$i].number" "$m")
-  task=$(jq -r --arg scans "$OUT/scans" --argjson i "$i" "$CLEAN"' . as $m | .prs[$i] as $p
+  [[ "$id" =~ ^[1-9][0-9]*$ ]] || die "manifest: PR number '$id' is not a positive integer"
+  task=$(jq -r --arg scans "$pub/scans" --argjson i "$i" "$CLEAN"' . as $m | .prs[$i] as $p
     | [head + " This is the PR pass for pull request #\($p.number), against " + ($m | base) + ".",
        "Scan results are in \($scans); this PR is the prs[] entry with number \($p.number) in manifest.json.",
        "PR number: \($p.number)",
@@ -74,16 +155,22 @@ for i in $(seq 0 $((n - 2))); do
   run_pass "pr-$id" pr-pass "$task"
 done
 
+# --- merge and render as root, then publish -------------------------------------------------
 rc=0
-"$here/sbx-merge" --manifest "$m" --passes "$passes" --out "$OUT/review.json" || rc=$?
+"$here/sbx-merge" --manifest "$m" --passes "$state/passes" --out "$state/review.json" || rc=$?
 if [ $rc -eq 0 ] || [ $rc -eq 2 ]; then
-  if "$here/sbx-render" "$OUT/review.json" > "$OUT/review.md.new"; then
-    mv "$OUT/review.md.new" "$OUT/review.md"
-    echo "sbx-review-inner: review.json valid, exit $rc, total cost \$$(jq -r '.run.cost_usd * 100 | round / 100' "$OUT/review.json")" >&2
-  else
-    rm -f "$OUT/review.md.new"; rc=1
-  fi
+  "$here/sbx-render" "$state/review.json" > "$state/review.md" || { rm -f "$state/review.md"; rc=1; }
 else
   rc=1
 fi
+
+# $OUT is this run's fresh out dir: whatever is in it now, a pass put there
+chmod -R u+rwX "$OUT" 2>/dev/null || true
+find "$OUT" -mindepth 1 -delete 2>/dev/null || true
+[ -z "$(ls -A "$OUT")" ] || die "cannot empty $OUT, not publishing"
+cp -R "$state/scans" "$state/passes" "$OUT/"
+for f in review.json review.md review.invalid.json; do
+  [ ! -f "$state/$f" ] || cp "$state/$f" "$OUT/$f"
+done
+[ $rc -eq 1 ] || echo "sbx-review-inner: review.json valid, exit $rc, total cost \$$(jq -r '.run.cost_usd * 100 | round / 100' "$state/review.json")" >&2
 exit $rc

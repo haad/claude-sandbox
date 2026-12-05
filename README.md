@@ -11,7 +11,7 @@ Tested on macOS 26 with `container` 1.1.0 (Homebrew).
 | Risk | Control |
 |---|---|
 | Exfiltrate the API key or source over the network | In-guest iptables allowlist: DNS plus TCP 443 to `api.anthropic.com` only. Host gateway and other containers are blocked. |
-| Untrusted code disables the firewall | Rules are installed as root at start, then the process drops to `node` with no capabilities. |
+| Untrusted code disables the firewall | Rules are installed as root at start, then the process drops to `node` with no capabilities. The review runner stays root without `CAP_NET_ADMIN` (it refuses to start if `iptables` still works) and runs every scanner and model pass as `node`. |
 | Code tampers with files you later read or push | Source is bind-mounted read-only at `/work`. Claude writes to a separate `/out`. |
 | Clone-time attacks on host git (git-lfs smudge, submodule CVEs, pack parser bugs) | The clone runs inside a VM with egress to GitHub only. Host git never talks to the remote. |
 | Sandbox output attacks the host when read (symlink to `~/.ssh`, executables, `.claude`/`.git` hooks) | After every run the host deletes symlinks and special files, strips exec bits, sets the Gatekeeper quarantine flag, renames dot entries to `_dot_*` and makes the tree read-only. Verified. |
@@ -20,7 +20,7 @@ Tested on macOS 26 with `container` 1.1.0 (Homebrew).
 | Accidentally mounting your home or all your projects | `sbx-run` refuses `/`, `/Users`, `/Volumes`, `$HOME`, system dirs, paths shallower than `/a/b/c/repo`, and any dir containing `.ssh`, `.aws`, `.gnupg` or `.kube`. |
 | Resource abuse | CPU and memory caps (default 4 / 4g). |
 | The repo steers Claude through its own agent config: `CLAUDE.md` (root or nested), `.claude/` skills, agents, commands and hooks, `.mcp.json` | Claude starts only through `sbx-claude`, whose flags load none of it. A root-owned managed policy blocks hooks, project MCP servers and `CLAUDE.md` even without the flags. A self-test proves both on every image before any session runs. See [Isolation from repo agent config](#isolation-from-repo-agent-config). |
-| Repo text (code, comments, commit messages, PR bodies, review comments) addresses the model: content injection | Config cannot close this. Scanner and injection-scan hits become findings the runner owns, which the model cannot remove. A verdict floor turns a model `merge` into `needs_human` on exec-surface changes, runner findings or a failed pass. See [Security review](#security-review). |
+| Repo text (code, comments, commit messages, PR bodies, review comments) addresses the model: content injection | Config cannot close this. Scanner and injection-scan hits become findings the runner owns. The runner keeps the scan results and each pass's output where the model, running as `node`, cannot write, and merges them as root, so a pass cannot remove a runner finding, rewrite another pass or plant the report. A verdict floor turns a model `merge` into `needs_human` on exec-surface changes, runner findings or a failed pass. See [In-VM trust boundary](#in-vm-trust-boundary). |
 | A prompt-injected review attacks you through its report | The host never parses `review.json`. The VM renders `review.md` with HTML, links and Markdown structure escaped; `sbx-report` strips control characters again on the host. |
 
 Apple `container` runs each container in its own lightweight VM, so the
@@ -191,6 +191,10 @@ execute from them, never open them in Claude Code or an IDE on the host.
 
 Inside the VM nothing: read-only rootfs, tmpfs for `/tmp`, `/run` and home,
 `--rm`. Claude has no memory, no trusted-folder flag, no settings carry-over.
+Within one review nothing passes from one model pass to the next either: each
+pass gets a fresh empty `HOME`, and afterwards every `node` process is killed
+and every `node`-owned file under `/tmp`, `/run`, `/home/node`, `/dev/shm`
+and `/dev/mqueue` is deleted (see [In-VM trust boundary](#in-vm-trust-boundary)).
 Shared across sessions by design: the image, the API key (rotate it; a key
 leaked in one session is valid in every later one until you do), the
 read-only source tree, the out dirs, and the self-test stamps in
@@ -232,19 +236,22 @@ Inside the VM, `sbx-review-inner` works in this order:
 1. `sbx-prepare` resolves the base (`origin/HEAD`) and the PR selection. It
    computes which PRs overlap (they touch a common file), lists exec-surface
    files, and runs gitleaks, osv-scanner (offline database baked into the
-   image) and the injection scan. Results go to `/out/scans/`, summarised in
-   `manifest.json`.
+   image) and the injection scan, as `node`. Results are summarised in
+   `manifest.json`; the runner copies them into its own directory and gives
+   the passes a read-only copy.
 2. It prints the number of passes and the worst case, e.g.
    `3 passes, at most $15`.
-3. It runs one Claude pass for the base, then one per PR, one after another.
-   Each pass is `sbx-claude -p` with the pass schema as `--json-schema`, the
-   pass budget as `--max-budget-usd` and the context file as
-   `--append-system-prompt-file`. The task names the `sbx:untrusted-review`
+3. It runs one Claude pass for the base, then one per PR, one after another,
+   each as `node`. Each pass is `sbx-claude -p` with the pass schema as
+   `--json-schema`, the pass budget as `--max-budget-usd` and the context file
+   as `--append-system-prompt-file`, and has 30 minutes of wall-clock time;
+   one that runs out is failed and listed under limitations. The task names the `sbx:untrusted-review`
    skill. PR titles and file names go into the task as labelled data,
    stripped of control characters.
 4. `sbx-merge` merges the passes and the runner-owned findings into
    `review.json` and validates it against `review.v1.json`. `sbx-render`
-   writes `review.md`.
+   writes `review.md`. Both run as root on the runner's copies. Then the
+   runner empties `/out` and writes the results there.
 
 A pass that fails or hits its budget costs only that pass. It is listed under
 limitations and the review continues.
@@ -271,8 +278,40 @@ There is none when the gate or `sbx-run`'s guards stop the run first, and
 `sbx-run` removes an out dir the run left empty. `sbx-review` ends with a
 `sbx-report <out-dir>` line when there is one. The dir holds `review.json`,
 `review.md`, `scans/` and `passes/` (each pass's raw Claude result and its
-stderr log). Everything the run prints reaches your terminal through the same
-control-character filter as `sbx-report`, line by line.
+stderr log), all written by the runner. Everything the run prints reaches your
+terminal through the same control-character filter as `sbx-report`, line by
+line.
+
+### In-VM trust boundary
+
+A prompt-injected pass runs with `--dangerously-skip-permissions` and Bash, so
+it can do anything `node` can do in the VM. The runner is therefore split by
+uid:
+
+- `sbx-review-inner` runs as root. The entrypoint starts it after the
+  firewall is up; it first drops every capability except `chown`,
+  `dac_override`, `fowner`, `kill`, `setgid`, `setuid` and `setpcap`, and
+  checks that `iptables` fails.
+- `sbx-prepare` (the scanners) and every Claude pass run as `node` with no
+  capabilities and `no_new_privs`. `/work` and `/context` are read-only mounts.
+- Runner state is in `/run/sbx` (root, 0700): the scan results copied out of
+  `sbx-prepare`'s scratch dir, and each pass's stdout and stderr, which the
+  runner redirects there itself. Passes read a root-owned, read-only copy of
+  the scans.
+- After `sbx-prepare` and after every pass the runner kills every `node`
+  process and deletes every `node`-owned file under `/tmp`, `/run`,
+  `/home/node`, `/dev/shm` and `/dev/mqueue`. Each pass gets a fresh empty
+  `HOME`, so a pass cannot leave a `~/.claude/CLAUDE.md`, a skill or a
+  background process for the next one.
+- `/out` is writable from `node` (the host mount does not enforce uids), so
+  the runner empties it before it writes `review.json`, `review.md`,
+  `passes/` and `scans/`. Whatever a pass put there is gone.
+
+What this does not cover: the scanners run on untrusted input as `node`, so a
+scanner exploit can forge what `sbx-prepare` reports, though not touch the
+runner afterwards. The remaining boundary is the VM itself: a kernel exploit
+from `node` to root inside the VM defeats the split, and the API key is in
+the VM's environment for the passes to use.
 
 ### The context file
 
@@ -432,7 +471,8 @@ gitleaks git . --redact -v          # look at "scanned ~N bytes", not just "no l
   The container is the control.
 - **Do not add `--cap-drop ALL`.** iptables fails at init even with
   `CAP_NET_ADMIN` re-added. Default caps plus `CAP_NET_ADMIN` work, and all
-  caps are gone after the drop to `node` anyway.
+  caps are gone after the drop to `node` anyway; the review runner keeps a
+  handful as root, never `CAP_NET_ADMIN`.
 - **TTY.** `lib.sh` sets `SBX_TTY=-it` once, when it is sourced, only if
   stdin and stdout are terminals; `sbx-run` and `sbx-clone` pass it to
   `container run`. It cannot be a function called as `$(sbx_tty)`, because

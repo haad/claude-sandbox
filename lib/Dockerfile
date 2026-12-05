@@ -16,7 +16,9 @@ RUN git config --system safe.directory '*' && git config --system core.fileMode 
 
 COPY <<'EOF' /usr/local/bin/init-firewall.sh
 #!/bin/bash
-# Egress allowlist. Runs as root, then execs the real command as 'node'.
+# Egress allowlist. Runs as root, then execs the real command as 'node', except the review
+# runner: sbx-review-inner stays root (without CAP_NET_ADMIN) and runs every scanner and model
+# pass as node itself.
 set -euo pipefail
 
 ALLOWED_HOSTS="${ALLOWED_HOSTS:-api.anthropic.com}"
@@ -81,6 +83,8 @@ if ! curl -s --max-time 10 -o /dev/null "https://$first/"; then
   echo "firewall: FAILED, $first unreachable" >&2; exit 1
 fi
 echo "firewall: ok (egress limited to: $ALLOWED_HOSTS)" >&2
+
+if [ "${1:-}" = sbx-review-inner ]; then shift; exec /opt/sbx/bin/sbx-review-inner "$@"; fi
 
 # writable home for claude state when rootfs is read-only
 mkdir -p /home/node/.claude && chown -R node:node /home/node
@@ -178,6 +182,7 @@ ENV PATH=/opt/sbx/bin:$PATH
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /work
 
-# root only to install the firewall; the script drops to 'node' (uid 1000) before exec
+# root only to install the firewall; the script drops to 'node' (uid 1000) before exec,
+# except for sbx-review-inner, which drops capabilities and runs its untrusted work as node
 ENTRYPOINT ["/usr/local/bin/init-firewall.sh"]
 CMD ["sbx-claude"]
