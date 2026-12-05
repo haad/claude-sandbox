@@ -316,6 +316,7 @@
         "floor_reasons",
         "scope_matches_description",
         "out_of_scope_files",
+        "exec_surface_files",
         "exec_surface_changes",
         "overlaps_with",
         "finding_ids",
@@ -368,11 +369,19 @@
             "type": "string"
           }
         },
+        "exec_surface_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "runner: changed files matching the exec-surface patterns (manifest)"
+        },
         "exec_surface_changes": {
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "model: exec-surface changes the PR pass reported"
         },
         "overlaps_with": {
           "type": "array",

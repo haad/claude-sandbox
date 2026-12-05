@@ -35,7 +35,7 @@
     {
       "number": 7, "title": "a | b", "author": "x\ny", "head_sha": "abcdef0123456789abcdef0123456789abcdef01",
       "verdict": "needs_human", "model_verdict": "merge", "floor_reasons": ["floor"],
-      "scope_matches_description": true, "out_of_scope_files": [], "exec_surface_changes": ["package.json"],
+      "scope_matches_description": true, "out_of_scope_files": [], "exec_surface_files": [".github/workflows/ci.yml"], "exec_surface_changes": ["package.json"],
       "overlaps_with": [], "finding_ids": ["F-002", "F-003"], "required_changes": [], "notes": "```\n# pwned"
     }
   ],

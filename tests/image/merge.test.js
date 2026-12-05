@@ -247,3 +247,14 @@ test('sbx-merge CLI exit codes', () => {
   assert.ok(fs.existsSync(path.join(dir, 'review.invalid.json')));
   assert.ok(!fs.existsSync(out));
 });
+
+test('exec_surface_files come from the manifest, exec_surface_changes from the model', () => {
+  const m = manifest(); m.prs[0].exec_surface_files = ['.github/workflows/x.yml'];
+  const p = rawPasses(); p.prs[216] = withOut(p.prs[216], (o) => { o.exec_surface_changes = ['README.md']; });
+  const r = run(m, p);
+  assert.deepStrictEqual(pr(r, 216).exec_surface_files, ['.github/workflows/x.yml']);
+  assert.deepStrictEqual(pr(r, 216).exec_surface_changes, ['README.md']);
+  m.prs[0].exec_surface_files = ['Makefile'];
+  p.prs[216] = 'not json';
+  assert.deepStrictEqual(pr(run(m, p), 216).exec_surface_files, ['Makefile']);
+});

@@ -294,8 +294,9 @@ editor with plugins or a browser on the host. `sbx-report` prints
 The report keeps facts apart from claims. Every finding shows its source.
 `gitleaks`, `osv-scanner` and `injection-scan` findings come from scanner
 output and are written by the runner. `manual` findings are the model's. Each
-PR section starts with Facts (exec-surface files, scanner findings, overlaps,
-floor reasons), then the Model assessment.
+PR section starts with Facts (the exec-surface files the runner matched,
+scanner findings, overlaps, floor reasons), then the Model assessment, which
+includes the exec-surface changes the model reported.
 
 ### The verdict floor
 

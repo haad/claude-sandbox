@@ -141,3 +141,22 @@ test('hostile fixture is a valid review', () => {
   const { validate } = require('/opt/sbx-src/lib/validate.js');
   assert.deepStrictEqual(validate('review', hostile()), { ok: true, errors: [] });
 });
+
+test('exec-surface facts are the runner list, the model list is under Model assessment', () => {
+  const r = valid(); r.prs[0].exec_surface_files = ['runner-listed.yml']; r.prs[0].exec_surface_changes = ['model-listed.yml'];
+  const md = render(r);
+  const sec = md.slice(md.indexOf('## PR #7'));
+  const facts = sec.indexOf('### Facts (runner and scanners)');
+  const model = sec.indexOf('### Model assessment');
+  const runnerAt = sec.indexOf('runner-listed.yml');
+  const modelAt = sec.indexOf('model-listed.yml');
+  assert.ok(facts < runnerAt && runnerAt < model, `runner list at ${runnerAt}, facts ${facts}, model ${model}`);
+  assert.ok(modelAt > model, `model list at ${modelAt}, model ${model}`);
+});
+
+test('costs rendered with two decimals', () => {
+  const r = valid(); r.run.cost_usd = 0.30000000000000004; r.run.passes = [{ id: 'base', status: 'ok', cost_usd: 1.23456, turns: 3 }];
+  const md = render(r);
+  assert.ok(md.includes('cost $0.30'), md.split('\n').find((l) => l.startsWith('Base:')));
+  assert.ok(md.includes('- base: ok, $1.23, 3 turns'));
+});

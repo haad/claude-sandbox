@@ -28,7 +28,7 @@
     {
       "number": 7, "title": "Bump deps", "author": "dependabot", "head_sha": "abcdef0123456789abcdef0123456789abcdef01",
       "verdict": "merge_after_changes", "model_verdict": "merge_after_changes", "floor_reasons": [],
-      "scope_matches_description": true, "out_of_scope_files": [], "exec_surface_changes": [],
+      "scope_matches_description": true, "out_of_scope_files": [], "exec_surface_files": [".github/workflows/ci.yml"], "exec_surface_changes": [],
       "overlaps_with": [], "finding_ids": [], "required_changes": ["Pin the action by SHA"], "notes": ""
     }
   ],
